@@ -270,7 +270,7 @@ class RingView(ObservableBase, ViewBase, SequenceBase[object]):
 
     def on_children_change(self) -> SubscriptionOptions:
         """An entry appended or dropped (one row each)."""
-        return SubscriptionOptions(WildcardFilter(pattern=(*self.container.site, "*")))
+        return SubscriptionOptions(WildcardFilter(pattern=(*self.container.logical_site, "*")))
 
 
 @cache

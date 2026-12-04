@@ -247,7 +247,7 @@ def navigate_and_ensure(
     Sibling of ``navigate_view`` for the write path. Every missing level
     is created by its parent view (``ensure_child``): stamped with the
     DECLARED view type's structure, its ``_ensure_internal_layout`` hook
-    run (e.g. building ``__keys__/`` + ``__data__/`` sub-containers on
+    run (e.g. building ``<keys>/`` + ``<data>/`` sub-containers on
     log/indexed dict views), and recorded by the parent's
     ``_on_child_created`` (a ``DictView`` bumps its length, an indexed
     dict records the key).

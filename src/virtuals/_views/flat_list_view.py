@@ -108,7 +108,9 @@ class FlatListView(
         """
         if address < 0:
             address = self.normalize_address(address)
-        return SubscriptionOptions(filter=PrefixFilter(prefix=(*self.container.site, address)))
+        return SubscriptionOptions(
+            filter=PrefixFilter(prefix=(*self.container.logical_site, address))
+        )
 
     # -- Read ---------------------------------------------------------------
 

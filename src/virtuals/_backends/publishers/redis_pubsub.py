@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 
 from virtuals._backends.notify.keyenc import enc_key
 from virtuals._backends.notify.router import NotifyLua
+from virtuals.tkv.observer import logical_key
 
 from ._base import (
     DEFAULT_NOTIFY_TIMEOUT_SECONDS,
@@ -175,7 +176,9 @@ class RedisPublisher(PublisherBase):
         n = 0
         for key in batch:
             try:
-                segs = enc_key(key)
+                # Routed on the logical key (the observers' filters are
+                # logical); the payload keeps the stored key.
+                segs = enc_key(logical_key(key))
                 packed = msgpack.packb(list(key), use_bin_type=True)
             except (TypeError, ValueError, OverflowError) as e:
                 # Not a str/int key, an int outside msgpack's range, or a str

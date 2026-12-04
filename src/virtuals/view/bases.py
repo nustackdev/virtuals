@@ -656,7 +656,7 @@ class UnsafePrimitiveOpsBase:
     No parent bookkeeping: these bypass ``_on_child_created`` and write at
     the view's own container site. A NEW key written this way is not
     counted or indexed by views that keep counts or indexes (``SetView``
-    ``__len__``, indexed dicts' ``__keys__``), so ``len()`` and key
+    ``__len__``, indexed dicts' ``<keys>``), so ``len()`` and key
     iteration can miss it. Overwriting existing keys, or views that count
     live (``DictView``, ``FlatDictView``, ``LightDictView``), are
     unaffected. ``rebuild_bookkeeping`` repairs counts after the fact.

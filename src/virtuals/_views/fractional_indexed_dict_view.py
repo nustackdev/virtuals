@@ -1,11 +1,13 @@
 """FractionalIndexedDictView: an ordered collection keyed by id.
 
-Layout under the view's container::
+Layout under the view's container (``<data>`` is a segment marked as a data
+layer, U+E001; ``<order>``, ``<pos>`` and ``<end>`` are marked as bookkeeping,
+U+E002; see ``virtuals.tkv.observer.logical``)::
 
     site/
-    ├── __data__/<id>       value (primitive or compound), as in LogIndexedDictView
-    ├── __order__/<okey>    -> id      (range-scanned for order)
-    └── __pos__/<id>        -> okey    (reverse index: O(1) delete and move)
+    ├── <data>/<id>       value (primitive or compound), as in LogIndexedDictView
+    ├── <order>/<okey>    -> id      (range-scanned for order)
+    └── <pos>/<id>        -> okey    (reverse index: O(1) delete and move)
 
 ``okey`` is a fractional index (see ``fractional_index``): a base62 string
 whose byte order is the collection order, generated between its two
@@ -14,9 +16,9 @@ carries a random tail, so two writers inserting between the same
 neighbours get distinct keys that both land in the gap.
 
 Every operation touches a constant number of storage keys: a neighbour is
-found with one bounded seek on ``__order__``, never a scan. There is no
+found with one bounded seek on ``<order>``, never a scan. There is no
 stored head, tail or length: ``first``/``last`` are one seek each and
-``len`` counts ``__pos__`` rows live.
+``len`` counts ``<pos>`` rows live.
 
 Placement is relative (``before=``/``after=`` an id), never by index.
 
@@ -28,7 +30,7 @@ End mark. A key placed at the end is drawn above the last row, with a
 random tail, so with the last row gone it could land below that row's old
 key, behind a cursor still sitting there. So when the last row's order
 key leaves (a delete, a move away from the end, ``clear``, ``respace``)
-it is kept in ``__end__``, one primitive beside the three sub-containers,
+it is kept in ``<end>``, one primitive beside the three sub-containers,
 and a key placed at the end is drawn above it too. Only that case writes
 the mark, so appends never contend on it; an append reads it (one get).
 On backends that do not track reads (rocksdb, mem) an append racing the
@@ -46,14 +48,16 @@ and as a last resort the whole collection is respaced (``respace()``,
 O(n)); in practice that needs long keys crammed on both sides of the gap.
 A respace never changes the relative order.
 
-Observability: ``on_change`` covers ``__data__`` and ``__order__`` (a
-reorder is a change); ``on_children_change`` watches ``__order__/*`` and
+Observability: ``<data>`` is a data layer (U+E001, see
+``virtuals.tkv.observer.logical``), so notified keys and watch patterns are
+logical, as on a plain dict. ``on_change`` covers data and ``<order>`` (a
+reorder is a change); ``on_children_change`` watches ``<order>/*`` and
 fires on add, delete and move. A respacing insert also fires both for
 every rewritten row (one delete and one put per row) as if those ids had
 moved, though their relative order is unchanged.
 
-Partial states. An insert writes ``__pos__``, then the value, then
-``__order__``; if the value write raises, the position and whatever part
+Partial states. An insert writes ``<pos>``, then the value, then
+``<order>``; if the value write raises, the position and whatever part
 of the value was written are deleted again before the error propagates,
 so the id is absent (not ``in``, not counted, not iterated, not readable)
 and a retry inserts it as if new. A position without an order row can
@@ -82,7 +86,7 @@ write inside the window, and the alternative (writing the neighbour's
 order row on every insert to force a conflict) would serialize every
 same-gap insert. The mem backend has no write conflicts, so two
 transactions inserting the same id there both commit and the second
-``__pos__`` write wins (last-writer-wins, two order rows for one id
+``<pos>`` write wins (last-writer-wins, two order rows for one id
 until ``rebuild_bookkeeping()``); sqlite and rocksdb reject the second
 writer.
 
@@ -93,8 +97,8 @@ Before writing, ``_allot`` reads the order row of its fresh key and
 draws again if the row exists, so a collision with any row this
 transaction can see is impossible. A collision with a row committed by
 a concurrent transaction after this one's snapshot is not caught on
-backends that do not track reads (rocksdb, mem): the later ``__order__``
-put overwrites the earlier one, and the losing id keeps its ``__pos__``
+backends that do not track reads (rocksdb, mem): the later ``<order>``
+put overwrites the earlier one, and the losing id keeps its ``<pos>``
 row (``in`` and counted) but is not iterated until
 ``rebuild_bookkeeping()``. sqlite and lmdb serialise writers, so their
 second writer sees the first row and never collides.
@@ -116,7 +120,7 @@ from virtuals.container import (
 )
 from virtuals.container.context import require_read_context
 from virtuals.tkv.filter import LengthFilter, PrefixFilter, WildcardFilter
-from virtuals.tkv.observer import SubscriptionOptions
+from virtuals.tkv.observer import SubscriptionOptions, data_layer, private_layer
 from virtuals.tkv.storage import StorageScanOptions
 from virtuals.types import EMPTY, Empty, is_empty
 from virtuals.view import (
@@ -157,10 +161,10 @@ __all__ = [
     "LazyFractionalIndexedDictView",
 ]
 
-_DATA = "__data__"
-_ORDER = "__order__"
-_POS = "__pos__"
-_END = "__end__"
+_DATA = data_layer("data")  # marked: holds the logical children
+_ORDER = private_layer("order")  # marked: bookkeeping, watched by name only
+_POS = private_layer("pos")  # marked: bookkeeping
+_END = private_layer("end")  # marked: bookkeeping
 
 _MISSING = object()
 """``first`` / ``last`` called with no default."""
@@ -191,8 +195,8 @@ class FractionalIndexedDictViewBase(
 ):
     """Ordered dict view with fractional index order keys.
 
-    Mapping semantics on ``__data__/`` (``view[id]``, ``view[id] = v``,
-    ``del view[id]``), order kept in ``__order__/`` and ``__pos__/``.
+    Mapping semantics on ``<data>/`` (``view[id]``, ``view[id] = v``,
+    ``del view[id]``), order kept in ``<order>/`` and ``<pos>/``.
     Setting a new id appends it; setting an existing id keeps its place.
     """
 
@@ -219,7 +223,7 @@ class FractionalIndexedDictViewBase(
         return Container(ctx=self.container.ctx, site=(*self.container.site, _DATA))
 
     def _children_container(self) -> Container:
-        """Children live under ``__data__/``."""
+        """Children live under ``<data>/``."""
         return self._data_container()
 
     def _order_container(self) -> Container:
@@ -265,7 +269,7 @@ class FractionalIndexedDictViewBase(
         skip: tuple[str, ...] = (),
         strict: bool = True,
     ) -> Generator[tuple[str, Address], None, None]:
-        """Scan ``__order__/`` rows as ``(okey, id)``.
+        """Scan ``<order>/`` rows as ``(okey, id)``.
 
         Args:
             start: order key to start from (inclusive at the storage level).
@@ -336,9 +340,9 @@ class FractionalIndexedDictViewBase(
     """Fresh keys tried before an allot gives up on a gap whose keys are all taken."""
 
     def _allot(self, prev: str | None, nxt: str | None) -> str:
-        """Fresh order key for the gap between ``prev`` and ``nxt``, not yet in ``__order__``.
+        """Fresh order key for the gap between ``prev`` and ``nxt``, not yet in ``<order>``.
 
-        One ``__order__`` get checks the key is free (a row this transaction
+        One ``<order>`` get checks the key is free (a row this transaction
         can see, written by another id with the same random tail, would be
         overwritten by ``_index``); on a hit a new tail is drawn. If the
         key passes ``MAX_KEY_LENGTH`` the rows around the gap are respaced
@@ -438,7 +442,7 @@ class FractionalIndexedDictViewBase(
             self._raise_end(okey)
 
     def _index(self, address: Address, okey: str) -> None:
-        """Record ``address`` at ``okey``: one ``__pos__`` put, one ``__order__`` put."""
+        """Record ``address`` at ``okey``: one ``<pos>`` put, one ``<order>`` put."""
         self._pos_container().put_child_primitive(
             address, okey, validate=False, validate_parent=False
         )
@@ -459,7 +463,7 @@ class FractionalIndexedDictViewBase(
         return self._place(address, prev, nxt)
 
     def _write_value(self, address: Address, value: object) -> None:
-        """Write ``__data__/<address>``; the caller has ensured this view exists."""
+        """Write ``<data>/<address>``; the caller has ensured this view exists."""
         if self.registry.is_container_type(value):
             self._populate_child_container(address, value)
         else:
@@ -470,7 +474,7 @@ class FractionalIndexedDictViewBase(
     def _on_child_created(self, address: Address) -> None:
         """A new child with no position yet is appended.
 
-        Inserts write ``__pos__`` before the data, so the hook sees the
+        Inserts write ``<pos>`` before the data, so the hook sees the
         position and leaves it alone.
         """
         if not is_empty(self._position_or_empty(address)):
@@ -479,10 +483,10 @@ class FractionalIndexedDictViewBase(
         self._place(address, None if last is None else last[0], None)
 
     def _rebuild_bookkeeping(self) -> None:
-        """Rebuild ``__order__/`` and ``__pos__/`` from ``__data__/``.
+        """Rebuild ``<order>/`` and ``<pos>/`` from ``<data>/``.
 
         Keeps the first order row of every id that still holds data, drops
-        stale and repeated rows, realigns ``__pos__``, then appends ids
+        stale and repeated rows, realigns ``<pos>``, then appends ids
         the index never recorded in storage scan order.
         """
         self._ensure_internal_layout()
@@ -522,35 +526,29 @@ class FractionalIndexedDictViewBase(
         for (_okey, address), okey in zip(rows, keys, strict=True):
             self._index(address, okey)
 
-    # -- Observability overrides -------------------------------------------
-    # Data lives under `__data__/` and order under `__order__/`, so the
-    # base filters at `container.site` would never match a real write.
+    # -- Observability -----------------------------------------------------
+    # Data lives under a marked data layer, which the notification path
+    # drops, so the base on_child_change and on_descendants_change see
+    # logical paths. Bookkeeping rows are marked private and reach only the
+    # watches that opt in: on_change (a reorder is a change; position rows
+    # wake it too) and on_children_change.
 
     def on_change(self) -> SubscriptionOptions:
-        """Any data write or any reorder (``__data__`` or ``__order__``)."""
-        site = self.container.site
+        """Any data write or any reorder (bookkeeping rows included)."""
         return SubscriptionOptions(
-            PrefixFilter(prefix=(*site, _DATA)) | PrefixFilter(prefix=(*site, _ORDER))
+            PrefixFilter(prefix=self.container.logical_site), see_private=True
         )
-
-    def on_child_change(self, address: Address) -> SubscriptionOptions:
-        """Any write at or under ``__data__/<address>``."""
-        normalized = self.normalize_address(address)
-        return SubscriptionOptions(PrefixFilter(prefix=(*self.container.site, _DATA, normalized)))
 
     def on_children_change(self) -> SubscriptionOptions:
         """Membership or order changed: an id was added, removed or moved."""
-        return SubscriptionOptions(WildcardFilter(pattern=(*self.container.site, _ORDER, "*")))
-
-    def on_descendants_change(self, address: object, *addresses: object) -> SubscriptionOptions:
-        """Wildcard match under ``__data__/``, patterned relative to the dict."""
-        pattern = (address, *addresses)
-        return SubscriptionOptions(WildcardFilter(pattern=(*self.container.site, _DATA, *pattern)))
+        return SubscriptionOptions(
+            WildcardFilter(pattern=(*self.container.logical_site, _ORDER, "*")), see_private=True
+        )
 
     # -- Membership & order ------------------------------------------------
 
     def __len__(self) -> int:
-        """Live count of ``__pos__`` rows. O(n) over primitive rows, no stored length."""
+        """Live count of ``<pos>`` rows. O(n) over primitive rows, no stored length."""
         return self._pos_container().count_children(strict=True, owner=self.container.site)
 
     def __bool__(self) -> bool:
@@ -856,7 +854,7 @@ class FractionalIndexedDictViewBase(
     # -- Navigation --------------------------------------------------------
 
     def open_child(self, address: Address, view: type) -> View:  # type: ignore[override]
-        """Open a child view under ``__data__/``."""
+        """Open a child view under ``<data>/``."""
         dc = self._data_container()
         child_container = Container(ctx=dc.ctx, site=(*dc.site, self.normalize_address(address)))
         return view(child_container, self.registry, parent=self)

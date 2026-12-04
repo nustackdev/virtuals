@@ -22,7 +22,8 @@ __all__ = [
 SubscriptionCallback: TypeAlias = "Callable[[Key], None]"
 """Callback function type for subscription notifications.
 
-The argument is the changed key.
+The argument is the changed key, logical (a ``NotifiedKey``: data-layer
+segments dropped, the stored key on ``.raw``).
 """
 
 SubscriptionReceiver: TypeAlias = "SubscriptionCallback"
@@ -59,14 +60,25 @@ class SubscriptionOptions:
     """
 
     filter: Filter
-    """Filter that determines which keys trigger notifications."""
+    """Filter that determines which keys trigger notifications.
+
+    Matched against logical keys (data-layer segments dropped, see
+    ``logical``), so it is written against logical keys too.
+    """
+
+    see_private: bool = False
+    """Also deliver keys that hold a bookkeeping-layer segment (U+E002).
+
+    Set only by a view's own watches over its bookkeeping (an ordered
+    dict's order watch). Everyone else never sees bookkeeping keys.
+    """
 
     def __hash__(self) -> int:
-        """Return hash based on filter."""
-        return hash(self.filter)
+        """Return hash based on filter and the bookkeeping opt-in."""
+        return hash((self.filter, self.see_private))
 
     def __eq__(self, other: object) -> bool:
         """Check equality."""
         if not isinstance(other, SubscriptionOptions):
             return False
-        return self.filter == other.filter
+        return self.filter == other.filter and self.see_private == other.see_private

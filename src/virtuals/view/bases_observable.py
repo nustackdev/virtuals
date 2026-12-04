@@ -62,7 +62,7 @@ class ObservableBase:
             >>> sub.bind(callback)
             >>> sub.close()
         """
-        return SubscriptionOptions(PrefixFilter(prefix=(self.container.site)))
+        return SubscriptionOptions(PrefixFilter(prefix=self.container.logical_site))
 
 
 class ChildObservableBase(AddressMappingBase[A]):
@@ -105,7 +105,7 @@ class ChildObservableBase(AddressMappingBase[A]):
             >>> sub.close()
         """
         normalized = self.normalize_address(address)
-        child_full_site = (*self.container.site, normalized)
+        child_full_site = (*self.container.logical_site, normalized)
         return SubscriptionOptions(filter=PrefixFilter(prefix=child_full_site))
 
     def on_children_change(self) -> SubscriptionOptions:
@@ -126,7 +126,7 @@ class ChildObservableBase(AddressMappingBase[A]):
             >>> sub.bind(callback)
             >>> sub.close()
         """
-        child_full_site = (*self.container.site, "*")
+        child_full_site = (*self.container.logical_site, "*")
         return SubscriptionOptions(
             WildcardFilter(pattern=child_full_site),
         )
@@ -170,5 +170,5 @@ class DescendantsObservableBase:
             >>> sub.close()
         """
         pattern = (address, *addresses)
-        wildcard_site = (*self.container.site, *pattern)
+        wildcard_site = (*self.container.logical_site, *pattern)
         return SubscriptionOptions(WildcardFilter(pattern=wildcard_site))

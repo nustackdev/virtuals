@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 import attrs
 
 from virtuals.loc import DATA_ROOT
+from virtuals.tkv.observer import logical_key
 
 from . import container_ops, meta_ops, node_ops, validation_ops
 from .exceptions import ContainerInvalidSiteError, absent_container
@@ -71,6 +72,15 @@ class Container:
 
     site: site_.Site
     """Site of this container."""
+
+    @property
+    def logical_site(self) -> site_.Site:
+        """The site as watchers see it: data-layer segments (U+E001) dropped.
+
+        Notified keys are logical, so subscription filters are built from
+        this, never from ``site`` (see ``virtuals.tkv.observer.logical``).
+        """
+        return logical_key(self.site)
 
     # ========================================================================
     # FACTORY: CONTAINER LIFECYCLE

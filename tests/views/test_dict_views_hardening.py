@@ -41,6 +41,7 @@ from virtuals._views import (
 )
 from virtuals.container import ContainerNotFoundError, ContainerTypeError
 from virtuals.navigator import Navigator
+from virtuals.tkv.observer import private_layer
 from virtuals.types import EMPTY
 from virtuals.view import Faceted
 
@@ -338,6 +339,8 @@ EDGE_STR_KEYS = [
     "😀",
     "*",
     "__data__",
+    "__keys__",
+    "__order__",
     "__len__",
     " ",
     "a.b",
@@ -697,7 +700,7 @@ def test_log_indexed_old_data_without_log_container(root, storage):
     """Data written before ``__log__/`` existed: no marker, no rows, everything still works."""
     view = root.open_child("d", EagerLogIndexedDictView)
     view.store({"a": 1, "b": {"n": 2}, "c": 3})
-    view.container.delete_child("__log__")
+    view.container.delete_child(private_layer("log"))
     assert not view._log_container().exists()
     assert list(view) == ["a", "b", "c"]
     assert view["b"] == {"n": 2}
@@ -729,7 +732,7 @@ def test_log_indexed_old_data_survives_a_fresh_transaction(storage):
     with storage.transaction() as tx:
         view = Navigator(storage).root(tx).open_child("d", EagerLogIndexedDictView)
         view.store({"a": 1, "b": 2})
-        view.container.delete_child("__log__")
+        view.container.delete_child(private_layer("log"))
     with storage.transaction() as tx:
         view = Navigator(storage).root(tx).open_child("d", EagerLogIndexedDictView)
         del view["a"]

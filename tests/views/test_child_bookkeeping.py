@@ -25,6 +25,7 @@ from virtuals._views import (
 )
 from virtuals.container import ContainerNotFoundError, ContainerStructure
 from virtuals.loc.path_nav import navigate_and_ensure, navigate_view
+from virtuals.tkv.observer import data_layer
 
 
 DICT_LIKE = (EagerDictView, EagerIndexedDictView, EagerLogIndexedDictView)
@@ -181,7 +182,7 @@ def test_ensure_child_creates_once(root_view, parent_type):
 def test_ensure_child_lands_under_indexed_data(root_view):
     idx = root_view.open_child("idx", EagerIndexedDictView)
     child = idx.ensure_child("a", EagerDictView)
-    assert child.container.site == (*idx.container.site, "__data__", "a")
+    assert child.container.site == (*idx.container.site, data_layer("data"), "a")
 
 
 def test_ensure_child_runs_child_internal_layout(root_view):

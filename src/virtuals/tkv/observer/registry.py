@@ -22,6 +22,7 @@ from ..filter import (
     SuffixFilter,
     WildcardFilter,
 )
+from .logical import has_private_layer
 
 
 if TYPE_CHECKING:
@@ -258,12 +259,17 @@ class SubscriptionRegistry:
 
             # Check unindexed subscriptions (custom filters) - must verify all
             for sub in self._unindexed_subscriptions:
-                if sub.filter.matches(key):
-                    matches.add(sub)
+                matches.add(sub)
 
-            # Verify all candidates with full filter (handles composites correctly)
+            # Verify all candidates with full filter (handles composites
+            # correctly). A key with a bookkeeping segment goes only to
+            # subscriptions that opted in (see logical); the filter itself
+            # is never inspected.
             verified_matches: list[Subscription] = []
+            private = has_private_layer(key)
             for sub in matches:
+                if private and not sub.options.see_private:
+                    continue
                 if sub.filter.matches(key):
                     verified_matches.append(sub)
 

@@ -208,7 +208,8 @@ row = rows.ensure_child("r1", DictView)
 
 - `ensure_child(address, view)` is idempotent: it opens an existing child,
   or creates a missing one at the site the parent's layout picks (indexed
-  dicts put children under `__data__/`), runs its internal layout, then
+  dicts put children under their marked data layer, see
+  [notifications](../storage/notify.md)), runs its internal layout, then
   calls the parent's `_on_child_created(address)` once.
 - `ensure_created()` on a missing child view asks its parent to create it,
   recursively up the chain. Only a root creates itself.

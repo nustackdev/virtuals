@@ -49,6 +49,9 @@ from virtuals._views import (
     SetView,
 )
 from virtuals._views.fractional_index import validate_order_key
+from virtuals._views.fractional_indexed_dict_view import _DATA, _ORDER, _POS
+from virtuals._views.log_indexed_dict_view import _KEYS as _LOG_KEYS
+from virtuals._views.log_indexed_dict_view import _LOG as _LOG_LOG
 from virtuals.container import ContainerTypeError
 from virtuals.navigator import Navigator
 from virtuals.tkv.filter import PrefixFilter
@@ -330,15 +333,15 @@ class ViewsMachine(RuleBasedStateMachine):
                 assert v.get(k) is None, (k, v.get(k))  # get of an absent key is None, as on a dict
                 expect(KeyError, lambda k=k: v[k], "getitem of an absent key")
         rows = rows_under(ctx, ("/", "l"))
-        keys_rows = {k[3]: val for k, val in rows.items() if len(k) == 4 and k[2] == "__keys__"}
-        log_rows = {k[3]: val for k, val in rows.items() if len(k) == 4 and k[2] == "__log__"}
-        data = {k: val for k, val in rows.items() if len(k) >= 4 and k[2] == "__data__"}
+        keys_rows = {k[3]: val for k, val in rows.items() if len(k) == 4 and k[2] == _LOG_KEYS}
+        log_rows = {k[3]: val for k, val in rows.items() if len(k) == 4 and k[2] == _LOG_LOG}
+        data = {k: val for k, val in rows.items() if len(k) >= 4 and k[2] == _DATA}
         assert len(keys_rows) == len(model), (keys_rows, model)
         assert [keys_rows[lk] for lk in sorted(keys_rows)] == list(model), (keys_rows, list(model))
         assert set(log_rows) == set(model), (set(log_rows), set(model))
         for k, lk in log_rows.items():
             assert keys_rows.get(lk) == k, (k, lk, keys_rows.get(lk))
-        assert child_keys(data, ("/", "l", "__data__")) == expect_children(model)
+        assert child_keys(data, ("/", "l", _DATA)) == expect_children(model)
 
     def check_frac(self, ctx, v, model: list) -> None:
         ids = [i for i, _ in model]
@@ -373,12 +376,12 @@ class ViewsMachine(RuleBasedStateMachine):
         for o in okeys:
             validate_order_key(o)
         rows = rows_under(ctx, ("/", "f"))
-        order_rows = {k[3]: val for k, val in rows.items() if len(k) == 4 and k[2] == "__order__"}
-        pos_rows = {k[3]: val for k, val in rows.items() if len(k) == 4 and k[2] == "__pos__"}
-        data = {k: val for k, val in rows.items() if len(k) >= 4 and k[2] == "__data__"}
+        order_rows = {k[3]: val for k, val in rows.items() if len(k) == 4 and k[2] == _ORDER}
+        pos_rows = {k[3]: val for k, val in rows.items() if len(k) == 4 and k[2] == _POS}
+        data = {k: val for k, val in rows.items() if len(k) >= 4 and k[2] == _DATA}
         assert order_rows == dict(pos), (order_rows, pos)
         assert pos_rows == {i: o for o, i in pos}, (pos_rows, pos)
-        assert child_keys(data, ("/", "f", "__data__")) == expect_children(vals)
+        assert child_keys(data, ("/", "f", _DATA)) == expect_children(vals)
 
     def check_list(self, ctx, v, model: list) -> None:
         assert len(v) == len(model), (len(v), model)

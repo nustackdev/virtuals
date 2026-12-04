@@ -22,6 +22,7 @@ from virtuals.container import (
     node_ops,
     reject_empty_value,
 )
+from virtuals.tkv.observer import is_reserved_key
 
 from .exceptions import ViewRegistryError
 
@@ -51,9 +52,28 @@ def is_view_key(address: object) -> bool:
     key of a type it was never given: ``[]`` raises KeyError, ``get``
     returns its default, ``in`` is False. Writes reject such a key with
     TypeError (``_reject_empty``). The int range is a storage limit, checked
-    by the key codec, not here.
+    by the key codec, not here. A str that starts with a reserved sign
+    (U+E001 data layer, U+E002 bookkeeping) names a view's own layer, so no
+    user key can pass for one (see ``virtuals.tkv.observer.logical``).
     """
-    return isinstance(address, _KEY_TYPES)
+    return isinstance(address, _KEY_TYPES) and not is_reserved_key(address)
+
+
+def _reject_reserved_keys(value: object) -> None:
+    """Raise TypeError if a mapping key anywhere in ``value`` is reserved.
+
+    Nested mapping keys become key segments when stored, so they get the
+    same guard as a top-level key (set members are stored under a hash and
+    need none). O(value size).
+    """
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if is_reserved_key(key):
+                raise TypeError(f"view key {key!r} starts with a reserved sign (U+E001, U+E002)")
+            _reject_reserved_keys(item)
+    elif isinstance(value, list | tuple):
+        for item in value:
+            _reject_reserved_keys(item)
 
 
 @attrs.frozen(eq=False)
@@ -157,7 +177,7 @@ class ViewBase(ABC):
         """View-specific layout setup, called at the end of ``ensure_created``.
 
         Default is a no-op. Views with an internal container layout
-        (``LogIndexedDictView``'s ``__keys__/`` + ``__data__/``, etc.) override
+        (``LogIndexedDictView``'s ``<keys>/`` + ``<data>/``, etc.) override
         this to materialize their sub-containers with the correct structure.
 
         Runs AFTER the view's own marker is stamped, so ``self.container``
@@ -170,7 +190,7 @@ class ViewBase(ABC):
         The single door for creating a child container. Idempotent: an
         existing compatible child is opened, a missing one is created at the
         site this view's child layout puts it (``open_child``; e.g. under
-        ``__data__/`` for indexed dicts), its internal layout is set up, and
+        ``<data>/`` for indexed dicts), its internal layout is set up, and
         ``_on_child_created`` lets this view record it. This view is created
         first if it is missing, recursively up the parent chain.
 
@@ -234,6 +254,7 @@ class ViewBase(ABC):
         """
         self._reject_bad_key(address)
         reject_empty_value((*self._children_container().site, address), value)
+        _reject_reserved_keys(value)
 
     def _reject_empty_at(self, address: site_.SiteSegment, value: object) -> object:
         """Raise ValueError if the child value is or contains EMPTY; return it, walkable.
@@ -250,12 +271,17 @@ class ViewBase(ABC):
         ):
             value = list(value)
         reject_empty_value((*self._children_container().site, address), value)
+        _reject_reserved_keys(value)
         return value
 
     @staticmethod
     def _reject_bad_key(address: object) -> None:
         """Raise TypeError on a write under a key no view can hold (see ``is_view_key``)."""
         if not is_view_key(address):
+            if is_reserved_key(address):
+                raise TypeError(
+                    f"view key {address!r} starts with a reserved sign (U+E001, U+E002)"
+                )
             raise TypeError(f"view keys must be str or int, got {type(address).__name__}")
 
     def _reject_empty_in(self, value: object) -> object:
@@ -272,6 +298,7 @@ class ViewBase(ABC):
         ):
             value = list(value)
         reject_empty_value(self._children_container().site, value)
+        _reject_reserved_keys(value)
         return value
 
     def _put_child_primitive(self, address: site_.SiteSegment, value: object) -> None:
@@ -306,7 +333,7 @@ class ViewBase(ABC):
         """Container this view's children live under.
 
         Default is the view's own container. Views with an internal layout
-        override it (indexed dicts keep children under ``__data__/``).
+        override it (indexed dicts keep children under ``<data>/``).
         """
         return self.container
 

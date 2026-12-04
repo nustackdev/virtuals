@@ -23,6 +23,7 @@ from virtuals._views import (
     LazyFractionalIndexedDictView,
 )
 from virtuals._views.fractional_index import validate_order_key
+from virtuals._views.fractional_indexed_dict_view import _DATA, _ORDER, _POS
 from virtuals.codecs import BinaryCodec, NoOpCodec
 from virtuals.container import ContainerNotFoundError, ContainerStructure
 from virtuals.loc.path_nav import navigate_and_ensure
@@ -33,6 +34,7 @@ from virtuals.storages.lmdb import LMDBStorage
 from virtuals.storages.mem import InMemoryStorage
 from virtuals.storages.rocksdb import RocksDBStorage
 from virtuals.storages.sqlite import SQLiteStorage
+from virtuals.tkv.observer import has_private_layer
 from virtuals.tkv.storage import StorageLockTimeoutError, StorageTransactionConflictError
 from virtuals.tkv.transport import InMemoryTransport
 
@@ -676,7 +678,7 @@ def test_lazy_facet_mutations(fdict):
 def test_structure_id_and_layout(fdict):
     view = fdict("lst", {"a": 1})
     assert view.container.info().structure == ContainerStructure(17)
-    assert sorted(view.container.iter_child_keys()) == ["__data__", "__order__", "__pos__"]
+    assert sorted(view.container.iter_child_keys()) == sorted([_DATA, _ORDER, _POS])
 
 
 def test_parent_walk_through_registry(tmp_path):
@@ -1293,7 +1295,7 @@ class _Hooks:
 
 
 def _order_keys(hits):
-    return [k for k in hits if "__order__" in k]
+    return [k for k in hits if _ORDER in k]
 
 
 def test_hooks_fire_on_add_delete_move(observed_storage):
@@ -1311,7 +1313,7 @@ def test_hooks_fire_on_add_delete_move(observed_storage):
     hits = h.run(lambda v: v.insert_before("b", "x", 5))
     assert len(hits["children"]) == 1
     assert len(_order_keys(hits["change"])) == 1
-    assert any("__data__" in k and k[-1] == "x" for k in hits["change"])
+    assert ("/", "lst", "x") in hits["change"]
     assert hits["child_b"] == []
 
     # Append via __setitem__: one __order__ row too.
@@ -1327,8 +1329,10 @@ def test_hooks_fire_on_add_delete_move(observed_storage):
     # Move: order rows change (old deleted, new written), data untouched.
     hits = h.run(lambda v: v.move_before("c", "a"))
     assert len(hits["children"]) == 2
-    assert len(hits["change"]) == 2
-    assert all("__order__" in k for k in hits["change"])
+    # on_change opts in to bookkeeping: the two order rows plus the
+    # moved id's position row, no data row.
+    assert len(_order_keys(hits["change"])) == 2
+    assert all(has_private_layer(k) for k in hits["change"])
     assert hits["child_b"] == []
 
     # Move of b does not fire on_child_change(b): it is a data watch.
@@ -1339,7 +1343,7 @@ def test_hooks_fire_on_add_delete_move(observed_storage):
     # Delete: one order row gone, data gone.
     hits = h.run(lambda v: v.__delitem__("x"))
     assert len(hits["children"]) == 1
-    assert any("__data__" in k and k[-1] == "x" for k in hits["change"])
+    assert ("/", "lst", "x") in hits["change"]
 
     # Nested write under a child matches the descendants pattern.
     hits = h.run(lambda v: v.__setitem__("d", {"n": 1}))
@@ -1377,8 +1381,9 @@ def test_respacing_insert_fires_children_for_rewritten_rows_only(observed_storag
         assert 1 <= len(rewritten) <= 2 * view.RESPACE_WINDOW
         # one delete + one put per rewritten row, one put for the new id
         assert len(hits["children"]) == 2 * len(rewritten) + 1
-        data_hits = [k for k in hits["change"] if "__data__" in k]
-        assert data_hits == [(*view.container.site, "__data__", f"c{i}")]
+        data_hits = [k for k in hits["change"] if not has_private_layer(k)]
+        assert data_hits == [(*view.container.site, f"c{i}")]
+        assert data_hits[0].raw == (*view.container.site, _DATA, f"c{i}")
         break
     assert found
 

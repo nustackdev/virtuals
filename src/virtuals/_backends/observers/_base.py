@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, Any
 from typing_extensions import Self
 
 from virtuals.tkv.observer import (
+    NotifiedKey,
     ObserverConnectionError,
     Subscription,
     SubscriptionOptions,
@@ -408,13 +409,15 @@ class ObserverBase:
             return
         notifications: list[tuple[Key, list[Subscription]]] = []
         for item in batch:
+            # Match and deliver logical keys: data-layer segments dropped,
+            # the stored key kept on `.raw`.
             if isinstance(item, _TaggedKey):
-                key = item.key
+                key = NotifiedKey(item.key)
                 h = item.filter_hash
                 # tagged keys come from redis, where every subscription has a real hash
                 matched = [s for s in registry.match(key) if s.filter_hash == h]
             else:
-                key = item
+                key = NotifiedKey(item)
                 matched = registry.match(key)
             if matched:
                 notifications.append((key, matched))

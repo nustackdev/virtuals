@@ -5,6 +5,7 @@ from itertools import islice
 import pytest
 
 from virtuals._views import EagerIndexedDictView, LazyIndexedDictView
+from virtuals._views.indexed_dict_view import _DATA, _KEYS
 from virtuals.view import ViewBase
 
 
@@ -462,7 +463,7 @@ def test_lazy_indexed_reversed_items_matches_slice(indexed_dict_factory):
 
 
 # ============================================================================
-# WATCHES: rebased under __data__/, like the other indexed views
+# WATCHES: logical keys; the data layer is dropped, the key list is private
 # ============================================================================
 
 
@@ -491,7 +492,7 @@ def test_indexed_dict_watches_fire_on_data_writes():
         hits = h.run(lambda v: v.__setitem__("d", 4))
         assert hits["child_b"] == []
         assert len(hits["children"]) == 1
-        assert all("__keys__" not in k for k in hits["change"])
+        assert all(_KEYS not in k.raw for k in hits["change"])
 
         # A nested write under c matches the descendants pattern.
         hits = h.run(lambda v: v.__setitem__("c", {"n": 1}))
@@ -502,4 +503,4 @@ def test_indexed_dict_watches_fire_on_data_writes():
         hits = h.run(lambda v: v.__delitem__("b"))
         assert len(hits["child_b"]) == 1
         assert len(hits["children"]) == 1
-        assert all("__data__" in k for k in hits["change"])
+        assert all(_DATA in k.raw for k in hits["change"])
