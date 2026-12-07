@@ -71,7 +71,6 @@ if TYPE_CHECKING:
     from collections.abc import Mapping as PyMapping
 
     from virtuals.container.types import NodeInfo
-    from virtuals.view import View
 
 
 __all__ = [
@@ -504,15 +503,6 @@ class Kh57ViewBase(
                 yield key, info.primitive_value
             else:
                 yield key, self._read_container_value(kh57(key), info)
-
-    # -- Navigation -------------------------------------------------------
-
-    def open_child(self, address: int, view: type) -> View:  # type: ignore[override]
-        """Open a child view under the kh57-encoded segment of `address`."""
-        encoded = kh57(address)
-        child_site = (*self.container.site, encoded)
-        child_container = Container(ctx=self.container.ctx, site=child_site)
-        return view(child_container, self.registry, parent=self)
 
 
 # =============================================================================

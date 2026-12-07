@@ -851,14 +851,6 @@ class FractionalIndexedDictViewBase(
         for key, val in items:
             self[key] = val
 
-    # -- Navigation --------------------------------------------------------
-
-    def open_child(self, address: Address, view: type) -> View:  # type: ignore[override]
-        """Open a child view under ``<data>/``."""
-        dc = self._data_container()
-        child_container = Container(ctx=dc.ctx, site=(*dc.site, self.normalize_address(address)))
-        return view(child_container, self.registry, parent=self)
-
     # -- Reads -------------------------------------------------------------
 
     def _read_child(self, address: Address) -> tuple[object, bool]:

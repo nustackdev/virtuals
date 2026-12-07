@@ -240,10 +240,28 @@ class ChildNavigationBase(AddressMappingBase[A]):
         Raises:
             IndexError, KeyError: If address invalid after normalization
         """
-        normalized_address = self.normalize_address(address)
-        child_site = (*self.container.site, normalized_address)
-        child_container = Container(ctx=self.container.ctx, site=child_site)
+        child_container = Container(ctx=self.container.ctx, site=self.child_site(address))
         return view(child_container, self.registry, parent=self)  # type: ignore[call-arg]
+
+    def child_site(self, address: A) -> site_.Site:
+        """Full stored site of the child at ``address``, data-layer segments included.
+
+        The address is normalized as every read and write normalizes it, and
+        the child lives under the view's children container: the view's own
+        container, or ``<data>/`` for the indexed dicts. ``logical_key`` of
+        the result is the path a watcher sees. The child need not exist.
+
+        Args:
+            address: Child address (will be normalized)
+
+        Returns:
+            Site the child at ``address`` is stored at
+
+        Raises:
+            IndexError, KeyError: If address invalid after normalization
+        """
+        children = self._children_container()  # type: ignore[attr-defined]
+        return (*children.site, self.normalize_address(address))
 
 
 class ChildNestedGetBase:
