@@ -6,12 +6,10 @@ from typing import TYPE_CHECKING, ClassVar, TypeVar
 
 from virtuals.collections import TupleMethods
 from virtuals.container import (
-    Container,
     ContainerNotFoundError,
     ContainerProtocol,
     ContainerStructure,
 )
-from virtuals.loc import key as key_
 from virtuals.view import (
     ChildNavigationBase,
     ChildNestedGetBase,
@@ -159,23 +157,6 @@ class TupleView(
 
         # Set final length metadata
         self._set_length(count)
-
-    def open_child(self, address: int, view: type[ViewT]) -> ViewT:
-        """Open child view at index.
-
-        Pure navigation — does not write to storage.
-
-        Args:
-            address: Child container index
-            view: View class for child
-
-        Returns:
-            View instance for child container
-        """
-        normalized = self.normalize_address(address)
-        child_site = key_.join_segment(self.container.site, normalized)
-        child_container = Container(ctx=self.container.ctx, site=child_site)
-        return view(child_container, self.registry, parent=self)
 
 
 if TYPE_CHECKING:

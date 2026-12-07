@@ -64,7 +64,6 @@ if TYPE_CHECKING:
     from collections.abc import Mapping as PyMapping
 
     from virtuals.types import Empty
-    from virtuals.view import View
 
 
 __all__ = [
@@ -330,16 +329,6 @@ class IndexedDictViewBase(
         # Each new key is recorded via _on_child_created, in insertion order
         for key, val in value.items():
             self._set_child_value(key, val)
-
-    # -- Navigation --------------------------------------------------------
-
-    def open_child(self, address: str | int, view: type) -> View:  # type: ignore[override]
-        """Open child view under <data>/."""
-        normalized = self.normalize_address(address)
-        dc = self._data_container()
-        child_site = (*dc.site, normalized)
-        child_container = Container(ctx=dc.ctx, site=child_site)
-        return view(child_container, self.registry, parent=self)
 
     # -- Internal read helpers ---------------------------------------------
 
