@@ -115,9 +115,15 @@ class Subscription:
         Args:
             receiver: Callback function to unbind.
 
+        A closed subscription has no receivers left: unbinding from it does
+        nothing, so a receiver's own cleanup is safe after its observer
+        closed everything under it.
+
         Raises:
-            ValueError: If receiver is not bound.
+            ValueError: If receiver is not bound to an open subscription.
         """
+        if self._closed:
+            return
         try:
             self._receivers.remove(receiver)
         except ValueError as e:
