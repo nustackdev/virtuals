@@ -429,3 +429,36 @@ def test_client_kill_ungated_resumes_delivery(server):
         pub.disconnect()
         obs.disconnect()
         probe.close()
+
+
+def test_an_outage_is_said_once_when_it_starts_and_once_when_it_ends(server, caplog):
+    """A server down for seconds: the listener retries quietly, not a warning every half second."""
+    import logging
+
+    from virtuals._backends.observers.redis_pubsub import RedisObserver
+    from virtuals._backends.publishers.redis_pubsub import RedisPublisher
+    from virtuals.tkv.filter import PrefixFilter
+    from virtuals.tkv.observer import SubscriptionOptions
+
+    obs = RedisObserver(redis_url=server.url, channel_prefix="q")
+    obs.connect()
+    pub = RedisPublisher(redis_url=server.url, channel_prefix="q", publish_retry_seconds=1.0)
+    pub.connect()
+    try:
+        ev = threading.Event()
+        obs.subscribe(SubscriptionOptions(filter=PrefixFilter(prefix=("a",)))).bind(
+            lambda k: ev.set()
+        )
+        _deliver_until(pub, ("a", 1), ev)
+        with caplog.at_level(logging.WARNING, logger="virtuals"):
+            _kill(server, "kill")
+            time.sleep(3.0)  # about six retries of the listener
+            server.start()
+            ev.clear()
+            _deliver_until(pub, ("a", 2), ev)
+        said = [r.getMessage() for r in caplog.records]
+        assert sum("get_message failed" in m for m in said) == 1, said
+        assert sum("Listener reconnected" in m for m in said) == 1, said
+    finally:
+        pub.disconnect()
+        obs.disconnect()

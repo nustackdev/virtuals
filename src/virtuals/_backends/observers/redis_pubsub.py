@@ -210,6 +210,9 @@ def _release_connection(
     if pubsub is not None and unsubscribe:
         try:
             pubsub.unsubscribe()  # type: ignore[attr-defined]
+        except (redis.ConnectionError, OSError) as e:
+            # No server to tell: closing the connection is the unsubscribe.
+            logger.debug("Pubsub not unsubscribed, the server is gone: %s", e)
         except Exception as e:
             logger.warning("Error unsubscribing pubsub: %s", e)
     _close_quietly("pubsub", pubsub)
@@ -339,6 +342,9 @@ class RedisObserver(ObserverBase):
         # only marks a hash ready when no reconnect happened since it started.
         self._conn_gen: int = 0
         self._state_lock = threading.Lock()
+        # Set while the server does not answer the listener: the outage is
+        # said once when it starts and once when it ends, not on every retry.
+        self._unanswered = False
 
         # channel (bytes) -> one group of acks per SUBSCRIBE sent, in send order.
         # The server confirms each SUBSCRIBE once, in order, so a confirmation
@@ -712,6 +718,20 @@ class RedisObserver(ObserverBase):
                 reset,
             )
 
+    def _said_lost(self, error: Exception) -> None:
+        """The listener's read failed: said at the first failure of an outage, quiet for the retries."""
+        if self._unanswered:
+            logger.debug("Listener get_message failed again: %s", error)
+            return
+        self._unanswered = True
+        logger.warning("Listener get_message failed, retrying until the server answers: %s", error)
+
+    def _said_back(self) -> None:
+        """The listener read again after an outage: said once."""
+        if self._unanswered:
+            self._unanswered = False
+            logger.warning("Listener reconnected to %s", self._redis_url)
+
     def _run_cmd(self, action: str, channel: str | None, ack: _Ack | None) -> bool:
         """Run one queued command. Returns True on shutdown."""
         if action == "shutdown":
@@ -728,7 +748,8 @@ class RedisObserver(ObserverBase):
             elif action == "unsub":
                 self._pubsub.unsubscribe(channel)
         except Exception as e:
-            logger.warning("Listener cmd %s(%s) failed: %s", action, channel, e)
+            log = logger.debug if self._unanswered else logger.warning
+            log("Listener cmd %s(%s) failed: %s", action, channel, e)
             if ack is not None:
                 ack.fail(e)
                 ack = None
@@ -852,10 +873,11 @@ class RedisObserver(ObserverBase):
             try:
                 msg = self._pubsub.get_message(timeout=0)
             except Exception as e:
-                logger.warning("Listener get_message failed: %s", e)
+                self._said_lost(e)
                 self._invalidate_ready("lost")
                 stop.wait(0.5)
                 return None
+            self._said_back()
         if msg is None:
             # With keys parked the drain above already waited (or, with a
             # SUBSCRIBE pending, must not wait long): poll the sockets so
@@ -906,7 +928,8 @@ class RedisObserver(ObserverBase):
         try:
             self._register_hash(h, entries)
         except Exception as e:
-            logger.warning("Re-register of hash %s failed, retrying: %s", h, e)
+            log = logger.debug if self._unanswered else logger.warning
+            log("Re-register of hash %s failed, retrying: %s", h, e)
             return False
         logger.info("Re-registered filter hash %s after reconnect", h)
         self._mark_ready(h, gen)
