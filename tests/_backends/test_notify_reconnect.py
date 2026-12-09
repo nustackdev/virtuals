@@ -540,3 +540,32 @@ def test_new_filter_subscribe_raises_at_its_deadline_while_the_server_stays_down
         if pub is not None:
             pub.disconnect()
         obs.disconnect()
+
+
+def test_a_subscribe_waiting_for_an_absent_server_fails_at_once_on_disconnect(server):
+    """A new filter's SUBSCRIBE held while the server is away: disconnect fails it, not the timeout."""
+    from virtuals._backends.observers.redis_pubsub import RedisObserver
+    from virtuals.tkv.filter import PrefixFilter
+    from virtuals.tkv.observer import SubscriptionOptions
+
+    obs = RedisObserver(redis_url=server.url, channel_prefix="d", subscribe_timeout=5.0)
+    obs.connect()
+    _kill(server, "kill")
+    outcome: list[object] = []
+
+    def subscribing() -> None:
+        started = time.monotonic()
+        try:
+            obs.subscribe(SubscriptionOptions(filter=PrefixFilter(prefix=("new",))))
+            outcome.append("subscribed")
+        except Exception as e:
+            outcome.append(type(e).__name__)
+        outcome.append(time.monotonic() - started)
+
+    t = threading.Thread(target=subscribing)
+    t.start()
+    time.sleep(0.3)
+    obs.disconnect()
+    t.join(10)
+    assert outcome and outcome[0] != "subscribed", outcome
+    assert outcome[1] < 2.0, outcome

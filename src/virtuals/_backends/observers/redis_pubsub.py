@@ -507,6 +507,13 @@ class RedisObserver(ObserverBase):
                     r.error = ObserverSubscriptionError("Observer disconnected")
                     r.event.set()
             self._ready = {}
+        # A SUBSCRIBE held back while the server was away never goes out now: its
+        # waiter fails at once, as it would have with the connection error. The
+        # held list is the listener's: touched only once that thread has ended.
+        if self._listener_thread is None:
+            unsent, self._unsent = self._unsent, {}
+            for ack in unsent.values():
+                ack.fail(ObserverSubscriptionError("Observer disconnected"))
         logger.info("Redis observer stopped")
 
     # -- Subscribe / unsubscribe hooks ---------------------------------------
