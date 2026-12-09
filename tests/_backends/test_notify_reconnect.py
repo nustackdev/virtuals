@@ -429,3 +429,143 @@ def test_client_kill_ungated_resumes_delivery(server):
         pub.disconnect()
         obs.disconnect()
         probe.close()
+
+
+def test_an_outage_is_said_once_when_it_starts_and_once_when_it_ends(server, caplog):
+    """A server down for seconds: the listener retries quietly, not a warning every half second."""
+    import logging
+
+    from virtuals._backends.observers.redis_pubsub import RedisObserver
+    from virtuals._backends.publishers.redis_pubsub import RedisPublisher
+    from virtuals.tkv.filter import PrefixFilter
+    from virtuals.tkv.observer import SubscriptionOptions
+
+    obs = RedisObserver(redis_url=server.url, channel_prefix="q")
+    obs.connect()
+    pub = RedisPublisher(redis_url=server.url, channel_prefix="q", publish_retry_seconds=1.0)
+    pub.connect()
+    try:
+        ev = threading.Event()
+        obs.subscribe(SubscriptionOptions(filter=PrefixFilter(prefix=("a",)))).bind(
+            lambda k: ev.set()
+        )
+        _deliver_until(pub, ("a", 1), ev)
+        with caplog.at_level(logging.WARNING, logger="virtuals"):
+            _kill(server, "kill")
+            time.sleep(3.0)  # about six retries of the listener
+            server.start()
+            ev.clear()
+            _deliver_until(pub, ("a", 2), ev)
+        said = [r.getMessage() for r in caplog.records]
+        assert sum("get_message failed" in m for m in said) == 1, said
+        assert sum("Listener reconnected" in m for m in said) == 1, said
+    finally:
+        pub.disconnect()
+        obs.disconnect()
+
+
+@pytest.mark.parametrize("subscribed", [False, True], ids=["first", "beside-another"])
+def test_new_filter_subscribe_during_an_outage_waits_for_the_server(server, subscribed):
+    """A filter new to the observer, subscribed while the server restarts, goes live once it is back.
+
+    Its SUBSCRIBE cannot be sent while nothing listens: it is sent again
+    until the server takes it, within the subscribe timeout, the same wait a
+    same-filter subscribe gets.
+    """
+    from virtuals._backends.observers.redis_pubsub import RedisObserver
+    from virtuals._backends.publishers.redis_pubsub import RedisPublisher
+    from virtuals.tkv.filter import PrefixFilter
+    from virtuals.tkv.observer import SubscriptionOptions
+
+    obs = RedisObserver(redis_url=server.url, channel_prefix="r", subscribe_timeout=8.0)
+    obs.connect()
+    pub = None
+    try:
+        if subscribed:
+            obs.subscribe(SubscriptionOptions(filter=PrefixFilter(prefix=("old",))))
+        _kill(server, "kill")
+        back = threading.Timer(0.5, server.start)
+        back.start()
+        t0 = time.monotonic()
+        try:
+            s = obs.subscribe(SubscriptionOptions(filter=PrefixFilter(prefix=("new",))))
+        finally:
+            back.join()
+        assert time.monotonic() - t0 >= 0.4
+        assert obs._unsent == {}
+        got: list = []
+        s.bind(got.append)
+        pub = RedisPublisher(redis_url=server.url, channel_prefix="r")
+        pub.connect()
+        pub.notify(("new", "k"))
+        pub.flush(2)
+        assert _wait_until(lambda: got == [("new", "k")], 2.0), got
+    finally:
+        if pub is not None:
+            pub.disconnect()
+        obs.disconnect()
+
+
+def test_new_filter_subscribe_raises_at_its_deadline_while_the_server_stays_down(server):
+    """No server within the subscribe timeout: it raises, rolls back, and a later subscribe goes live."""
+    from virtuals._backends.observers.redis_pubsub import RedisObserver
+    from virtuals._backends.publishers.redis_pubsub import RedisPublisher
+    from virtuals.tkv.filter import PrefixFilter
+    from virtuals.tkv.observer import ObserverSubscriptionError, SubscriptionOptions
+
+    f = PrefixFilter(prefix=("new",))
+    obs = RedisObserver(redis_url=server.url, channel_prefix="r", subscribe_timeout=0.5)
+    obs.connect()
+    pub = None
+    try:
+        _kill(server, "kill")
+        t0 = time.monotonic()
+        with pytest.raises(ObserverSubscriptionError, match="not confirmed"):
+            obs.subscribe(SubscriptionOptions(filter=f))
+        assert time.monotonic() - t0 >= 0.4
+        assert obs._local_hash_refcount == {}
+        # The rollback drops the SUBSCRIBE never sent: nothing is sent once the server is back.
+        assert _wait_until(lambda: obs._unsent == {})
+
+        server.start()
+        pub = RedisPublisher(redis_url=server.url, channel_prefix="r")
+        pub.connect()
+        got: list = []
+        obs.subscribe(SubscriptionOptions(filter=f)).bind(got.append)
+        pub.notify(("new", "k"))
+        pub.flush(2)
+        assert _wait_until(lambda: got == [("new", "k")], 2.0), got
+        assert list(obs._local_hash_refcount.values()) == [1]
+    finally:
+        if pub is not None:
+            pub.disconnect()
+        obs.disconnect()
+
+
+def test_a_subscribe_waiting_for_an_absent_server_fails_at_once_on_disconnect(server):
+    """A new filter's SUBSCRIBE held while the server is away: disconnect fails it, not the timeout."""
+    from virtuals._backends.observers.redis_pubsub import RedisObserver
+    from virtuals.tkv.filter import PrefixFilter
+    from virtuals.tkv.observer import SubscriptionOptions
+
+    obs = RedisObserver(redis_url=server.url, channel_prefix="d", subscribe_timeout=5.0)
+    obs.connect()
+    _kill(server, "kill")
+    outcome: list[object] = []
+
+    def subscribing() -> None:
+        started = time.monotonic()
+        try:
+            obs.subscribe(SubscriptionOptions(filter=PrefixFilter(prefix=("new",))))
+            outcome.append("subscribed")
+        except Exception as e:
+            outcome.append(type(e).__name__)
+        outcome.append(time.monotonic() - started)
+
+    t = threading.Thread(target=subscribing)
+    t.start()
+    time.sleep(0.3)
+    obs.disconnect()
+    t.join(10)
+    assert outcome and outcome[0] != "subscribed", outcome
+    assert outcome[1] < 2.0, outcome

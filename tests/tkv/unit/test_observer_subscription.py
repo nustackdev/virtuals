@@ -156,6 +156,28 @@ class TestSubscriptionUnbind:
 
         assert exc_info.value.__cause__ is not None
 
+    def test_unbind_after_close_does_nothing(self):
+        """A closed subscription dropped every receiver: a receiver's own cleanup after it is safe."""
+        mock_observer = Mock()
+        options = SubscriptionOptions(filter=PrefixFilter(prefix=("users",)))
+        sub = Subscription(_options=options, _observer=mock_observer)
+
+        callback = Mock()
+        sub.bind(callback)
+        sub.close()
+        sub.unbind(callback)
+        sub.unbind(Mock())
+
+        assert sub.receivers == ()
+
+    def test_a_context_exiting_after_its_subscription_closed_does_not_raise(self):
+        mock_observer = Mock()
+        options = SubscriptionOptions(filter=PrefixFilter(prefix=("users",)))
+        sub = Subscription(_options=options, _observer=mock_observer)
+
+        with sub(Mock()):
+            sub.close()
+
 
 class TestSubscriptionBindContext:
     """Test cases for Subscription.bind_context() method."""
