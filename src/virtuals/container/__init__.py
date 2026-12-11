@@ -23,7 +23,6 @@ Architecture:
     - node_ops: Node identification and information
     - validation_ops: Rule enforcement
     - container_ops: Container operations and children management
-    - meta_ops: Metadata operations
     - container: Container convenience class
 
 All mutations are silent (return None) and idempotent.
@@ -103,17 +102,6 @@ from .marker import (
     extract_marker,
     is_marker,
     validate_marker_compatibility,
-)
-
-# ============================================================================
-# Metadata Operations
-# ============================================================================
-from .meta_ops import (
-    delete_metadata,
-    exists_metadata,
-    get_metadata,
-    iter_metadata_keys,
-    put_metadata,
 )
 
 # ============================================================================
@@ -221,12 +209,6 @@ __all__ = [  # noqa: RUF022
     "iter_descendants",
     "move_child_subtree",
     "walk_descendants",
-    # Metadata operations
-    "put_metadata",
-    "get_metadata",
-    "exists_metadata",
-    "delete_metadata",
-    "iter_metadata_keys",
     # Main interface
     "Container",
     # Context

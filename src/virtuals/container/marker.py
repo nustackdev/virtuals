@@ -47,19 +47,6 @@ UNICODE PLANE LAYOUT:
 │  65,534 Private Use Code Points                                  │
 └──────────────────────────────────────────────────────────────────┘
 
-RESERVED SIGNS (next rows of the same PUA table):
-┌──────────┬───────────────────────────────────────────────────────┐
-│ U+E000   │ container sentinel (with U+F0000), in marker values   │
-│ U+E001   │ data layer: first char of a key segment holding a     │
-│          │ view's logical children; dropped from notified keys   │
-│ U+E002   │ bookkeeping layer: first char of a key segment for a  │
-│          │ view's order, index or log rows; hidden from logical  │
-│          │ watches that do not name it                           │
-└──────────┴───────────────────────────────────────────────────────┘
-  U+E001 and U+E002 live in ``virtuals.tkv.observer.logical`` (the
-  notification path needs them below the container layer). Views refuse
-  user keys that start with either.
-
 COLLISION RESISTANCE:
   Layer 1 - Private Use Areas:
     - Never assigned to standard characters (Unicode Stability Policy)

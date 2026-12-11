@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .constants import DATA_ROOT, METADATA_ROOT
+from .constants import DATA_ROOT
 
 
 if TYPE_CHECKING:
@@ -29,7 +29,6 @@ __all__ = [
     "get_depth",
     "join_key",
     "join_segment",
-    "to_meta",
 ]
 
 
@@ -49,27 +48,6 @@ def create_key(*segments: KeySegment) -> Key:
         ("/",)
     """
     return (DATA_ROOT, *segments)
-
-
-def to_meta(key: Key) -> Key:
-    """Convert a key to its metadata equivalent.
-
-    Replaces the root marker with METADATA_ROOT.
-
-    Args:
-        key: Key tuple (must start with DATA_ROOT)
-
-    Returns:
-        Key with metadata root marker
-
-    Example:
-        >>> key = create_key("users", "alice")
-        >>> key
-        ("/", "users", "alice")
-        >>> to_meta(key)
-        ("/m", "users", "alice")
-    """
-    return (METADATA_ROOT, *key[1:])
 
 
 def get_depth(key: Key) -> int:

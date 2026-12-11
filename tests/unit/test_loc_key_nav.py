@@ -2,22 +2,17 @@
 
 This test module covers key manipulation functions that are flat (non-hierarchical):
 - Key construction with DATA_ROOT
-- Metadata key conversion
 - Key joining and depth operations
 
 For hierarchical operations (ancestors, descendants), see test_loc_site_nav.py.
 """
 
-from virtuals.loc import (
-    DATA_ROOT,
-    METADATA_ROOT,
-)
+from virtuals.loc import DATA_ROOT
 from virtuals.loc.key import (
     create_key,
     get_depth,
     join_key,
     join_segment,
-    to_meta,
 )
 
 
@@ -27,10 +22,6 @@ class TestConstants:
     def test_data_root_constant(self) -> None:
         """Test DATA_ROOT constant has expected value."""
         assert DATA_ROOT == "/"
-
-    def test_metadata_root_constant(self) -> None:
-        """Test METADATA_ROOT constant has expected value."""
-        assert METADATA_ROOT == "/m"
 
 
 class TestCreateKey:
@@ -70,49 +61,6 @@ class TestCreateKey:
         """Test that created keys always have DATA_ROOT prefix."""
         key = create_key("a", "b", "c")
         assert key[0] == DATA_ROOT
-
-
-class TestToMeta:
-    """Tests for to_meta function."""
-
-    def test_to_meta_basic(self) -> None:
-        """Test converting key to metadata version."""
-        key = create_key("users", "alice")
-        meta_key = to_meta(key)
-        assert meta_key == (METADATA_ROOT, "users", "alice")
-
-    def test_to_meta_replaces_root_only(self) -> None:
-        """Test that to_meta only replaces the root marker."""
-        key = (DATA_ROOT, "a", "b", "c")
-        meta_key = to_meta(key)
-        assert meta_key[0] == METADATA_ROOT
-        assert meta_key[1:] == key[1:]
-
-    def test_to_meta_single_segment(self) -> None:
-        """Test converting single-segment key to metadata."""
-        key = (DATA_ROOT, "users")
-        meta_key = to_meta(key)
-        assert meta_key == (METADATA_ROOT, "users")
-
-    def test_to_meta_preserves_segments(self) -> None:
-        """Test that to_meta preserves all segments after root."""
-        key = (DATA_ROOT, "x", "y", "z", 1, 2)
-        meta_key = to_meta(key)
-        assert meta_key[1:] == ("x", "y", "z", 1, 2)
-
-    def test_to_meta_from_created_key(self) -> None:
-        """Test to_meta on a key created with create_key."""
-        key = create_key("items", 42)
-        meta_key = to_meta(key)
-        assert meta_key == (METADATA_ROOT, "items", 42)
-
-    def test_to_meta_roundtrip_behavior(self) -> None:
-        """Test that to_meta can be applied again to any key."""
-        key = create_key("users", "bob")
-        meta_key = to_meta(key)
-        meta_again = to_meta(meta_key)
-        # Second application should still produce metadata root
-        assert meta_again[0] == METADATA_ROOT
 
 
 class TestGetDepth:
@@ -249,16 +197,6 @@ class TestJoinSegment:
 
 class TestIntegrationScenarios:
     """Integration tests combining multiple functions."""
-
-    def test_scenario_metadata_tracking(self) -> None:
-        """Test metadata key creation and conversion."""
-        data_key = create_key("users", "alice")
-        meta_key = to_meta(data_key)
-
-        # Both should have same segments except root
-        assert data_key[1:] == meta_key[1:]
-        assert data_key[0] == DATA_ROOT
-        assert meta_key[0] == METADATA_ROOT
 
     def test_scenario_key_construction(self) -> None:
         """Test building keys from components."""

@@ -20,9 +20,8 @@ from typing import TYPE_CHECKING
 import attrs
 
 from virtuals.loc import DATA_ROOT
-from virtuals.tkv.observer import logical_key
 
-from . import container_ops, meta_ops, node_ops, validation_ops
+from . import container_ops, node_ops, validation_ops
 from .exceptions import ContainerInvalidSiteError, absent_container
 
 
@@ -72,15 +71,6 @@ class Container:
 
     site: site_.Site
     """Site of this container."""
-
-    @property
-    def logical_site(self) -> site_.Site:
-        """The site as watchers see it: data-layer segments (U+E001) dropped.
-
-        Notified keys are logical, so subscription filters are built from
-        this, never from ``site`` (see ``virtuals.tkv.observer.logical``).
-        """
-        return logical_key(self.site)
 
     # ========================================================================
     # FACTORY: CONTAINER LIFECYCLE
@@ -608,18 +598,20 @@ class Container:
         """
         container_ops.clear_children(self.site, self.ctx, validate=validate)
 
-    def clear_children_primitives_unsafe(self) -> None:
-        """Delete all direct primitive children.
+    def clear_children_primitives_unsafe(
+        self, *, skip: frozenset[site_.SiteSegment] = frozenset()
+    ) -> None:
+        """Delete all direct primitive children, except the keys in ``skip``.
 
         Raw scan + delete — no validation, no descendant cleanup.
         The caller must know all children are primitives.
         """
-        container_ops.clear_children_primitives_unsafe(self.site, self.ctx)
+        container_ops.clear_children_primitives_unsafe(self.site, self.ctx, skip=skip)
 
     def iter_child_primitive_values(
-        self,
+        self, *, skip: frozenset[site_.SiteSegment] = frozenset()
     ) -> Generator[object, None, None]:
-        """Iterate over direct primitive child values.
+        """Iterate over direct primitive child values, except those under the keys in ``skip``.
 
         Raw storage scan — no marker parsing, no type checks.
         The caller must know all children are primitives.
@@ -627,7 +619,7 @@ class Container:
         Yields:
             Raw primitive values
         """
-        yield from container_ops.iter_child_primitive_values(self.site, self.ctx)
+        yield from container_ops.iter_child_primitive_values(self.site, self.ctx, skip=skip)
 
     # ========================================================================
     # DESCENDANTS: RECURSIVE READ-ONLY OPERATIONS
@@ -714,86 +706,6 @@ class Container:
             protocol,
             self.ctx,
         )
-
-    # ========================================================================
-    # METADATA: FLAT KEY-VALUE STORAGE AT /m TREE
-    # ========================================================================
-
-    def put_metadata(self, key: site_.SiteSegment, value: Value) -> None:
-        """Put metadata for this container.
-
-        Metadata is stored in the /m tree parallel to the data tree.
-        Metadata must be primitive values (no containers).
-
-        Idempotent: overwrites if already exists.
-
-        Args:
-            key: Metadata key
-            value: Primitive value to store
-
-        Raises:
-            ValueError: If ``value`` is EMPTY (never stored, delete instead)
-            ContainerNotFoundError: If this container doesn't exist
-            StorageInterfaceError: If context doesn't support writes
-        """
-        meta_ops.put_metadata(self.site, key, value, self.ctx)
-
-    def get_metadata(self, key: site_.SiteSegment, default: Value | Empty = None) -> Value | Empty:
-        """Get metadata value.
-
-        Args:
-            key: Metadata key
-            default: Default value if not found (defaults to None)
-
-        Returns:
-            Metadata value or default if doesn't exist
-
-        Raises:
-            ContainerNotFoundError: If this container doesn't exist
-            StorageInterfaceError: If context doesn't support reads
-        """
-        return meta_ops.get_metadata(self.site, key, self.ctx, default)
-
-    def exists_metadata(self, key: site_.SiteSegment) -> bool:
-        """Check if metadata key exists.
-
-        Args:
-            key: Metadata key to check
-
-        Returns:
-            True if metadata exists
-
-        Raises:
-            ContainerNotFoundError: If this container doesn't exist
-            StorageInterfaceError: If context doesn't support reads
-        """
-        return meta_ops.exists_metadata(self.site, key, self.ctx)
-
-    def delete_metadata(self, key: site_.SiteSegment) -> None:
-        """Delete metadata key.
-
-        Idempotent: silent if metadata doesn't exist.
-
-        Args:
-            key: Metadata key to delete
-
-        Raises:
-            ContainerNotFoundError: If this container doesn't exist
-            StorageInterfaceError: If context doesn't support writes
-        """
-        meta_ops.delete_metadata(self.site, key, self.ctx)
-
-    def iter_metadata_keys(self) -> Generator[site_.SiteSegment, None, None]:
-        """Iterate over metadata keys for this container.
-
-        Yields:
-            Metadata keys
-
-        Raises:
-            ContainerNotFoundError: If this container doesn't exist
-            StorageInterfaceError: If context doesn't support reads
-        """
-        yield from meta_ops.iter_metadata_keys(self.site, self.ctx)
 
     # ========================================================================
     # UTILITY METHODS

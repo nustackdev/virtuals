@@ -31,7 +31,6 @@ from dataclasses import replace
 from logging import getLogger
 from typing import TYPE_CHECKING, TypeVar, cast
 
-from virtuals.loc.constants import DATA_ROOT, METADATA_ROOT
 from virtuals.tkv.filter import LengthFilter, PrefixFilter
 from virtuals.tkv.storage import StorageScanOptions
 from virtuals.types import EMPTY, Empty, Value, is_empty
@@ -232,12 +231,11 @@ def delete_container(site: site_.Site, ctx: StorageContextType) -> None:
 
 
 def delete_descendants(site: site_.Site, ctx: StorageContextType) -> None:
-    """Delete site and all descendants, with their metadata.
+    """Delete site and all descendants.
 
-    For a site in the data tree the mirrored ``/m`` subtree goes too, so a
-    view opened later at the same site (of any type) starts from a clean
-    slate instead of inheriting bookkeeping left by a previous occupant.
-    Two bounded prefix scans, one per tree; no backend has a range delete.
+    A view keeps its bookkeeping as Items under its own site, so they go
+    with it: a view opened later at the same site (of any type) starts from
+    a clean slate. One bounded prefix scan; no backend has a range delete.
 
     Idempotent: silent if nothing exists at site.
 
@@ -251,8 +249,6 @@ def delete_descendants(site: site_.Site, ctx: StorageContextType) -> None:
     rwctx = require_readwrite_context(ctx)
 
     _delete_subtree(site, rwctx)
-    if site and site[0] == DATA_ROOT:
-        _delete_subtree((METADATA_ROOT, *site[1:]), rwctx)
 
     logger.debug("Descendants deleted", extra={"site": site})
 
@@ -1087,6 +1083,8 @@ def delete_child_primitive_unsafe(
 def iter_child_primitive_values(
     site: site_.Site,
     ctx: StorageContextType,
+    *,
+    skip: frozenset[site_.SiteSegment] = frozenset(),
 ) -> Generator[object, None, None]:
     """Iterate over direct primitive child values.
 
@@ -1096,11 +1094,19 @@ def iter_child_primitive_values(
     Args:
         site: Container site
         ctx: Storage context (transaction, snapshot or write batch)
+        skip: Child keys to leave out (a view's own Items). Empty: the
+            plain value scan, no per-row check.
 
     Yields:
         Raw primitive values
     """
-    yield from require_read_context(ctx).scan(_child_scan_options(site)).values()
+    rows = require_read_context(ctx).scan(_child_scan_options(site))
+    if not skip:
+        yield from rows.values()
+        return
+    for key, value in rows.items():
+        if key[-1] not in skip:
+            yield value
 
 
 def clear_children(
@@ -1135,6 +1141,8 @@ def clear_children(
 def clear_children_primitives_unsafe(
     site: site_.Site,
     ctx: StorageContextType,
+    *,
+    skip: frozenset[site_.SiteSegment] = frozenset(),
 ) -> None:
     """Delete all direct primitive children.
 
@@ -1144,10 +1152,12 @@ def clear_children_primitives_unsafe(
     Args:
         site: Container site
         ctx: Storage context (transaction)
+        skip: Child keys to keep (a view's own Items).
     """
     wctx = require_write_context(ctx)
     for key in require_read_context(ctx).scan(_child_scan_options(site)).keys():
-        wctx.delete(key)
+        if key[-1] not in skip:
+            wctx.delete(key)
 
 
 # ============================================================================
