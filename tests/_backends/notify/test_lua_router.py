@@ -20,6 +20,7 @@ from virtuals.tkv.filter import (
     And,
     Filter,
     LengthFilter,
+    Not,
     Or,
     PassAll,
     PassNone,
@@ -356,6 +357,8 @@ def _filter(r, depth=0):
     if depth < 2 and r.random() < 0.3:
         kids = tuple(_filter(r, depth + 1) for _ in range(r.randint(0, 3)))
         return And(kids) if r.random() < 0.5 else Or(kids)
+    if depth < 2 and r.random() < 0.15:
+        return Not(_filter(r, depth + 1))
     leaf = r.randrange(6)
     if leaf == 0:
         return PrefixFilter(tuple(_seg(r) for _ in range(r.randint(0, 3))))

@@ -10,6 +10,7 @@ from virtuals.tkv.filter import (
     WILDCARD,
     And,
     LengthFilter,
+    Not,
     Or,
     PassAll,
     PrefixFilter,
@@ -28,7 +29,9 @@ def _key(r: random.Random) -> tuple:
 
 
 def _filter(r: random.Random, depth: int = 0):
-    kind = r.choice(["p", "s", "l", "w", "w", "w", "and", "or", "all"] if depth < 2 else "pslww")
+    kind = r.choice(
+        ["p", "s", "l", "w", "w", "w", "and", "or", "all", "not"] if depth < 2 else "pslww"
+    )
     if kind == "p":
         return PrefixFilter(prefix=_key(r))
     if kind == "s":
@@ -40,6 +43,8 @@ def _filter(r: random.Random, depth: int = 0):
         return WildcardFilter(pattern=tuple(r.choice([WILDCARD, *SEGS]) for _ in range(n)))
     if kind == "all":
         return PassAll()
+    if kind == "not":
+        return Not(filter=_filter(r, depth + 1))
     cs = tuple(_filter(r, depth + 1) for _ in range(r.randint(1, 3)))
     return And(filters=cs) if kind == "and" else Or(filters=cs)
 

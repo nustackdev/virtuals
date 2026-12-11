@@ -13,6 +13,7 @@ from virtuals.tkv.filter import (
     And,
     Filter,
     LengthFilter,
+    Not,
     Or,
     PassAll,
     PassNone,
@@ -189,6 +190,8 @@ def _filter(r: random.Random, depth: int = 0) -> Filter:
     if depth < 3 and roll < 0.3:
         kids = tuple(_filter(r, depth + 1) for _ in range(r.randint(0, 4)))
         return And(kids) if r.random() < 0.5 else Or(kids)
+    if depth < 3 and roll < 0.4:
+        return Not(_filter(r, depth + 1))
     leaf = r.randrange(8)
     if leaf == 0:
         return P(tuple(_seg(r) for _ in range(r.randint(0, 3))))

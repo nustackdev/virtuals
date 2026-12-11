@@ -100,7 +100,7 @@ class Filter(ABC):
     def to_dict(self) -> dict:
         """Return a literal dict representation of this filter.
 
-        Built-in filters (Prefix/Suffix/Length/Wildcard/And/Or/PassAll/PassNone)
+        Built-in filters (Prefix/Suffix/Length/Wildcard/And/Or/Not/PassAll/PassNone)
         override this. Custom user filter subclasses that need cross-process
         transport (`filter_hash`, redis observer, etc.) must override this;
         process-local custom filters can leave the default in place.
@@ -386,6 +386,43 @@ class Or(Filter):
 
 
 @dataclass(frozen=True, slots=True)
+class Not(Filter):
+    """Negate a filter. Matches every key the inner filter does not.
+
+    Meant to narrow another filter inside an `And`: routing cannot narrow on
+    a negation, so a bare `Not` routes to every key (`ALL`), while
+    `And(f, Not(g))` routes like `f`.
+
+    Examples:
+        >>> f = WildcardFilter(pattern=("users", "*")) & Not(
+        ...     filter=PrefixFilter(prefix=("users", "__len__"))
+        ... )
+        >>> f.matches(("users", "alice"))  # True
+        >>> f.matches(("users", "__len__"))  # False
+    """
+
+    filter: Filter
+    """Filter to negate."""
+
+    def matches(self, key: Key) -> bool:
+        """Check that the inner filter does not match."""
+        return not self.filter.matches(key)
+
+    def __hash__(self) -> int:
+        """Return hash based on the inner filter."""
+        return hash(("not", self.filter))
+
+    def __eq__(self, other: object) -> bool:
+        """Check equality."""
+        if not isinstance(other, Not):
+            return NotImplemented
+        return self.filter == other.filter
+
+    def to_dict(self) -> dict:
+        return {"type": "not", "filter": self.filter.to_dict()}
+
+
+@dataclass(frozen=True, slots=True)
 class PassAll(Filter):
     """Filter that always matches. Identity element for And.
 
@@ -474,6 +511,8 @@ def filter_from_dict(d: dict) -> Filter:
         return And(filters=tuple(filter_from_dict(c) for c in d["filters"]))
     if t == "or":
         return Or(filters=tuple(filter_from_dict(c) for c in d["filters"]))
+    if t == "not":
+        return Not(filter=filter_from_dict(d["filter"]))
     raise ValueError(f"Unknown filter type: {t!r}")
 
 
@@ -565,6 +604,16 @@ def canonicalize(f: Filter) -> Filter:
         if len(dedup) == 1:
             return dedup[0]
         return Or(filters=tuple(dedup))
+
+    if isinstance(f, Not):
+        inner = canonicalize(f.filter)
+        if isinstance(inner, Not):
+            return inner.filter
+        if isinstance(inner, PassAll):
+            return PassNone()
+        if isinstance(inner, PassNone):
+            return PassAll()
+        return Not(filter=inner)
 
     # Leaves without simplification (LengthFilter, PrefixFilter(non-empty), etc)
     # and any custom user filters.
