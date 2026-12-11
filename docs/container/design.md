@@ -38,7 +38,6 @@ Operations are grouped by **semantic domain**, not by entity:
 | `node_ops` | Node identification and info gathering |
 | `validation_ops` | Rule enforcement, raises exceptions |
 | `container_ops` | CRUD, children, tree traversal |
-| `meta_ops` | Parallel metadata tree operations |
 
 This separation enables:
 

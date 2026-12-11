@@ -108,7 +108,10 @@ class FrozenSetView(
         Yields:
             Values in set
         """
+        items = self.ITEMS  # the ``__len__`` Item sits among the member hashes
         for key in self.container.iter_child_keys(strict=True):
+            if key in items:
+                continue
             stored_value = self.container.get_child_primitive(key)
             if not is_empty(stored_value):
                 yield stored_value

@@ -41,7 +41,6 @@ from virtuals._views import (
 )
 from virtuals.container import ContainerNotFoundError, ContainerTypeError
 from virtuals.navigator import Navigator
-from virtuals.tkv.observer import private_layer
 from virtuals.types import EMPTY
 from virtuals.view import Faceted
 
@@ -251,10 +250,7 @@ def test_container_put_child_primitive_rejects_empty(root):
         view.container.put_child_primitive_unsafe("e", EMPTY)
     with pytest.raises(ValueError, match="EMPTY"):
         view.container.put_child_primitive_unsafe("e", {"n": [EMPTY]})
-    with pytest.raises(ValueError, match="EMPTY"):
-        view.container.put_metadata("m", EMPTY)
     assert list(view) == ["a"]
-    assert view.container.get_metadata("m", "dflt") == "dflt"
 
 
 # ============================================================================
@@ -339,8 +335,6 @@ EDGE_STR_KEYS = [
     "😀",
     "*",
     "__data__",
-    "__keys__",
-    "__order__",
     "__len__",
     " ",
     "a.b",
@@ -657,8 +651,8 @@ def _bypass_delete_and_reset(view, key, value):
     from virtuals._views.log_indexed_dict_view import _generate_log_key
 
     view._keys_container().delete_child_primitive_unsafe(_log_key_of(view, key))
-    view._data_container().delete_child(key)
-    view._data_container().put_child_primitive(key, value)
+    view.container.delete_child(key)
+    view.container.put_child_primitive(key, value)
     view._keys_container().put_child_primitive(_generate_log_key(), key)
 
 
@@ -700,7 +694,7 @@ def test_log_indexed_old_data_without_log_container(root, storage):
     """Data written before ``__log__/`` existed: no marker, no rows, everything still works."""
     view = root.open_child("d", EagerLogIndexedDictView)
     view.store({"a": 1, "b": {"n": 2}, "c": 3})
-    view.container.delete_child(private_layer("log"))
+    view.container.delete_child("__log__")
     assert not view._log_container().exists()
     assert list(view) == ["a", "b", "c"]
     assert view["b"] == {"n": 2}
@@ -732,7 +726,7 @@ def test_log_indexed_old_data_survives_a_fresh_transaction(storage):
     with storage.transaction() as tx:
         view = Navigator(storage).root(tx).open_child("d", EagerLogIndexedDictView)
         view.store({"a": 1, "b": 2})
-        view.container.delete_child(private_layer("log"))
+        view.container.delete_child("__log__")
     with storage.transaction() as tx:
         view = Navigator(storage).root(tx).open_child("d", EagerLogIndexedDictView)
         del view["a"]
@@ -851,7 +845,7 @@ def test_fractional_nested_empty_insert_leaves_no_trace(root):
     assert len(view) == 2
     assert list(view) == ["a", "b"]
     assert view.get("x") is None
-    assert not view._data_container().exists_child("x")
+    assert not view.container.exists_child("x")
     assert list(view.items()) == [("a", 1), ("b", 2)]
     with pytest.raises(ValueError, match="EMPTY"):
         view.store({"a": 1, "x": {"bad": EMPTY}})

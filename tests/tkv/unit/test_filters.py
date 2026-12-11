@@ -9,12 +9,15 @@ from virtuals.tkv.filter import (
     And,
     Filter,
     LengthFilter,
+    Not,
     Or,
     PassAll,
     PassNone,
     PrefixFilter,
     SuffixFilter,
     WildcardFilter,
+    canonicalize,
+    filter_from_dict,
 )
 
 
@@ -994,3 +997,28 @@ class TestFilterABC:
         assert issubclass(Or, Filter)
         assert issubclass(PassAll, Filter)
         assert issubclass(PassNone, Filter)
+
+
+# ============================================================================
+# NOT
+# ============================================================================
+
+
+def test_not_negates_and_narrows_an_and():
+    items = Not(filter=PrefixFilter(prefix=("v", "__len__")))
+    entries = WildcardFilter(pattern=("v", "*")) & items
+    assert entries.matches(("v", 0))
+    assert not entries.matches(("v", "__len__"))
+    assert items.matches(("w",))
+    assert filter_from_dict(entries.to_dict()) == entries
+    # Routing narrows on the wildcard, never on the negation.
+    assert entries.routing_hints() == WildcardFilter(pattern=("v", "*")).routing_hints()
+    assert canonicalize(entries).routing_hints() == entries.routing_hints()
+
+
+def test_not_canonicalizes():
+    p = PrefixFilter(prefix=("a",))
+    assert canonicalize(Not(filter=Not(filter=p))) == p
+    assert canonicalize(Not(filter=PassAll())) == PassNone()
+    assert canonicalize(Not(filter=PassNone())) == PassAll()
+    assert canonicalize(Not(filter=PrefixFilter(prefix=()))) == PassNone()

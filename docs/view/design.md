@@ -140,12 +140,13 @@ Two capability protocols:
 
 Two strategies for `__len__`:
 
-**Metadata-based** — stored in container metadata, O(1) access:
+**Stored counter** — an Item named `__len__` directly under the view's site,
+beside its Entries, O(1) access. Child scans of these views skip it by name:
 
 ```python
 class MetadataBasedChildrenCountBase:
     def __len__(self) -> int:
-        return self.container.get_metadata("__len__", default=0)
+        return self.container.get_child_primitive_unsafe("__len__")
 
     def _increment_length(self):
         # Called after add operations
@@ -207,9 +208,8 @@ row = rows.ensure_child("r1", DictView)
 ```
 
 - `ensure_child(address, view)` is idempotent: it opens an existing child,
-  or creates a missing one at the site the parent's layout picks (indexed
-  dicts put children under their marked data layer, see
-  [notifications](../storage/notify.md)), runs its internal layout, then
+  or creates a missing one one step under the parent's site (the parent's
+  Translation of the address), runs its internal layout, then
   calls the parent's `_on_child_created(address)` once.
 - `ensure_created()` on a missing child view asks its parent to create it,
   recursively up the chain. Only a root creates itself.

@@ -15,6 +15,7 @@ from virtuals.view import (
     ObservableBase,
     UnsafePrimitiveOpsBase,
     ViewBase,
+    item_change,
 )
 
 from ._index import require_int_index
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
         Initializable,
         Subscriptable,
     )
+    from virtuals.tkv.observer import SubscriptionOptions
 
 
 __all__ = ["ByteArrayView"]
@@ -62,10 +64,9 @@ class ByteArrayView(
     PROTOCOL: ClassVar[ContainerProtocol] = ContainerProtocol.MUTABLE | ContainerProtocol.INDEXED
     CONTAINER_CLS: ClassVar[type] = bytearray
 
-    @classmethod
-    def is_address_static(cls, address: object) -> bool:
-        """Positive int indices are passthrough; negative need len() lookup."""
-        return isinstance(address, int) and address >= 0
+    def on_len_change(self) -> SubscriptionOptions:
+        """Fires when the length changes (the ``__len__`` Item)."""
+        return item_change(self.container, self.LEN_ITEM)
 
     def normalize_address(self, address: int) -> int:
         """Normalize index, handling negative indices.

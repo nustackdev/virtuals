@@ -23,7 +23,6 @@ from virtuals._views import (
     LazyFractionalIndexedDictView,
 )
 from virtuals._views.fractional_index import validate_order_key
-from virtuals._views.fractional_indexed_dict_view import _DATA, _ORDER, _POS
 from virtuals.codecs import BinaryCodec, NoOpCodec
 from virtuals.container import ContainerNotFoundError, ContainerStructure
 from virtuals.loc.path_nav import navigate_and_ensure
@@ -34,7 +33,6 @@ from virtuals.storages.lmdb import LMDBStorage
 from virtuals.storages.mem import InMemoryStorage
 from virtuals.storages.rocksdb import RocksDBStorage
 from virtuals.storages.sqlite import SQLiteStorage
-from virtuals.tkv.observer import has_private_layer
 from virtuals.tkv.storage import StorageLockTimeoutError, StorageTransactionConflictError
 from virtuals.tkv.transport import InMemoryTransport
 
@@ -678,7 +676,8 @@ def test_lazy_facet_mutations(fdict):
 def test_structure_id_and_layout(fdict):
     view = fdict("lst", {"a": 1})
     assert view.container.info().structure == ContainerStructure(17)
-    assert sorted(view.container.iter_child_keys()) == sorted([_DATA, _ORDER, _POS])
+    # One Entry, one step under the site, beside the two Items.
+    assert sorted(view.container.iter_child_keys()) == ["__order__", "__pos__", "a"]
 
 
 def test_parent_walk_through_registry(tmp_path):
@@ -733,7 +732,7 @@ def test_rebuild_bookkeeping_repairs_index(fdict):
     view = fdict("lst", {"a": 1, "b": 2, "c": 3})
     oc = view._order_container()
     pc = view._pos_container()
-    dc = view._data_container()
+    dc = view.container
     # Lose b's order row, leave a stale row, add data behind the view's back.
     oc.delete_child_primitive_unsafe(view.position("b"))
     oc.put_child_primitive("zzzz", "ghost", validate=False, validate_parent=False)
@@ -1010,7 +1009,7 @@ def test_stale_position_without_order_row_is_repaired_by_rebuild(fdict):
     """A bypass write can leave pos without order; set does not fix that."""
     view = fdict("lst", {"a": 1, "b": 2})
     view._pos_container().put_child_primitive("x", "zz", validate=False, validate_parent=False)
-    view._data_container().put_child_primitive("x", 3)
+    view.container.put_child_primitive("x", 3)
     assert "x" in view
     assert len(view) == 3
     assert list(view) == ["a", "b"]
@@ -1049,8 +1048,8 @@ def test_data_without_position_is_appended_by_update_and_store(fdict):
 
 def test_order_row_without_data_is_skipped_by_items(fdict):
     view = fdict("lst", {"a": 1, "b": 2, "c": {"n": 3}})
-    view._data_container().delete_child("b")
-    view._data_container().delete_child("c")
+    view.container.delete_child("b")
+    view.container.delete_child("c")
     assert list(view) == ["a", "b", "c"]  # one scan, no per-row data check
     assert list(view.items()) == [("a", 1)]
     assert list(view.values()) == [1]
@@ -1295,7 +1294,7 @@ class _Hooks:
 
 
 def _order_keys(hits):
-    return [k for k in hits if _ORDER in k]
+    return [k for k in hits if "__order__" in k]
 
 
 def test_hooks_fire_on_add_delete_move(observed_storage):
@@ -1304,46 +1303,50 @@ def test_hooks_fire_on_add_delete_move(observed_storage):
         h.view(tx).store({"a": 1, "b": 2, "c": 3})
     with h.storage.snapshot() as snap:
         view = h.view(snap)
-        h.watch("children", view.on_children_change())
+        h.watch("order", view.on_order_change())
+        h.watch("entries", view.on_children_change())
         h.watch("change", view.on_change())
         h.watch("child_b", view.on_child_change("b"))
         h.watch("desc", view.on_descendants_change("*", "n"))
 
     # Add via insert: exactly one __order__ row (no append-then-move).
     hits = h.run(lambda v: v.insert_before("b", "x", 5))
-    assert len(hits["children"]) == 1
+    assert len(hits["order"]) == 1
     assert len(_order_keys(hits["change"])) == 1
-    assert ("/", "lst", "x") in hits["change"]
+    assert (*view.container.site, "x") in hits["change"]
+    assert hits["entries"] == [(*view.container.site, "x")]
     assert hits["child_b"] == []
 
     # Append via __setitem__: one __order__ row too.
     hits = h.run(lambda v: v.__setitem__("y", 6))
-    assert len(hits["children"]) == 1
+    assert len(hits["order"]) == 1
 
     # Update in place: data only, no order row.
     hits = h.run(lambda v: v.__setitem__("b", 20))
-    assert hits["children"] == []
+    assert hits["order"] == []
+    assert hits["entries"] == [(*view.container.site, "b")]
     assert len(hits["change"]) == 1
     assert len(hits["child_b"]) == 1
 
     # Move: order rows change (old deleted, new written), data untouched.
     hits = h.run(lambda v: v.move_before("c", "a"))
-    assert len(hits["children"]) == 2
-    # on_change opts in to bookkeeping: the two order rows plus the
-    # moved id's position row, no data row.
+    assert len(hits["order"]) == 2
+    # on_change covers the whole site: two order rows and the moved id's
+    # position row, all Items; no Entry row.
     assert len(_order_keys(hits["change"])) == 2
-    assert all(has_private_layer(k) for k in hits["change"])
+    assert all(k[len(view.container.site)] in view.ITEMS for k in hits["change"])
+    assert hits["entries"] == []
     assert hits["child_b"] == []
 
     # Move of b does not fire on_child_change(b): it is a data watch.
     hits = h.run(lambda v: v.move_last("b"))
-    assert len(hits["children"]) == 2
+    assert len(hits["order"]) == 2
     assert hits["child_b"] == []
 
     # Delete: one order row gone, data gone.
     hits = h.run(lambda v: v.__delitem__("x"))
-    assert len(hits["children"]) == 1
-    assert ("/", "lst", "x") in hits["change"]
+    assert len(hits["order"]) == 1
+    assert (*view.container.site, "x") in hits["change"]
 
     # Nested write under a child matches the descendants pattern.
     hits = h.run(lambda v: v.__setitem__("d", {"n": 1}))
@@ -1352,18 +1355,18 @@ def test_hooks_fire_on_add_delete_move(observed_storage):
 
     # No-op move: nothing fires.
     hits = h.run(lambda v: v.move_after("a", "c"))
-    assert hits["children"] == []
+    assert hits["order"] == []
     assert hits["change"] == []
 
 
-def test_respacing_insert_fires_children_for_rewritten_rows_only(observed_storage):
+def test_respacing_insert_fires_order_for_rewritten_rows_only(observed_storage):
     """A window respace reads as a move of each rewritten row; data never fires."""
     h = _Hooks(*observed_storage, view_cls=_TightView)
     with h.storage.transaction() as tx:
         h.view(tx).store(["head", "tail"])
     with h.storage.snapshot() as snap:
         view = h.view(snap)
-        h.watch("children", view.on_children_change())
+        h.watch("order", view.on_order_change())
         h.watch("change", view.on_change())
     found = False
     for i in range(200):
@@ -1374,16 +1377,15 @@ def test_respacing_insert_fires_children_for_rewritten_rows_only(observed_storag
             after = dict(h.view(snap).positions())
             order = list(h.view(snap))
         assert order[:2] == ["head", f"c{i}"]
-        if len(hits["children"]) == 1:
+        if len(hits["order"]) == 1:
             continue
         found = True
         rewritten = {addr for okey, addr in before.items() if after.get(okey) != addr}
         assert 1 <= len(rewritten) <= 2 * view.RESPACE_WINDOW
         # one delete + one put per rewritten row, one put for the new id
-        assert len(hits["children"]) == 2 * len(rewritten) + 1
-        data_hits = [k for k in hits["change"] if not has_private_layer(k)]
+        assert len(hits["order"]) == 2 * len(rewritten) + 1
+        data_hits = [k for k in hits["change"] if len(k) == len(view.container.site) + 1]
         assert data_hits == [(*view.container.site, f"c{i}")]
-        assert data_hits[0].raw == (*view.container.site, _DATA, f"c{i}")
         break
     assert found
 
@@ -1690,7 +1692,7 @@ def test_failed_compound_write_leaves_no_data(broot):
     assert len(view) == 2
     assert list(view) == ["a", "b"]
     assert view.get("x") is None
-    assert not view._data_container().exists_child("x")
+    assert not view.container.exists_child("x")
     assert list(view.items()) == [("a", 1), ("b", 2)]
     _assert_consistent(view)
     # A plain set after the failure appends, with nothing left over from the failed value.
@@ -1709,5 +1711,5 @@ def test_failed_compound_write_over_stale_data_leaves_no_data(broot):
         view.append("x", {"new": 1, "boom": 2})
     assert "x" not in view
     assert view.get("x") is None
-    assert not view._data_container().exists_child("x")
+    assert not view.container.exists_child("x")
     _assert_consistent(view)

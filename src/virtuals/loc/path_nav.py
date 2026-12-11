@@ -141,10 +141,13 @@ def last_segment(path: Path) -> PathSegment:
 # =============================================================================
 
 
-def _is_address_static(view_type: type, address: object) -> bool:
-    """Check if a view type considers an address static (no normalization needed)."""
-    checker = getattr(view_type, "is_address_static", None)
-    return checker(address) if checker is not None else False
+_Container: type | None = None
+"""``virtuals.container.Container``, filled on first navigation.
+
+``virtuals.container`` imports this package at module top, so a top-level
+import here would be circular; a function-local import would run on every
+call of a hot path.
+"""
 
 
 def open_child_view(
@@ -191,9 +194,17 @@ def navigate_view(
     its full parent chain (a later write through it creates missing
     ancestors through their parents).
 
-    When segments have static addresses (``is_address_static`` returns
-    True), skips ``open_child`` and its address normalization, building
-    each level's site directly.
+    A step whose PARENT translates the address to itself (the parent
+    class's ``is_address_static`` returns True: the dict family, the
+    indexed dicts, a list's non-negative index) skips ``open_child`` and
+    builds the child's site directly as ``(*parent_site, address)``, with
+    no reads: a list's non-negative index is not range-checked here (a
+    write through the view still is). Any other step (a negative index, a
+    set member, a kh57 key) goes through the parent's ``open_child``,
+    which applies its Translation, or raises ``TypeError`` when the
+    parent holds primitives only. A view overriding ``normalize_address``
+    must keep ``is_address_static`` truthful (True only when the stored
+    segment equals the address).
 
     Args:
         start_view: Starting view
@@ -210,28 +221,26 @@ def navigate_view(
     if not path:
         return start_view
 
-    # Find longest static prefix — segments that can skip normalize_address
-    static_end = 0
-    for address, view_type in path:
-        if not _is_address_static(view_type, address):
-            break
-        static_end += 1
-
-    # Fast-path the static prefix: build sites directly, no normalization.
-    # Still one View per level (pure allocation) so the parent chain holds.
-    current_view = start_view
-    if static_end > 0:
+    global _Container
+    container_cls = _Container
+    if container_cls is None:
         from virtuals.container import Container
 
-        ctx = start_view.container.ctx
-        registry = start_view.registry
-        for address, view_type in path[:static_end]:
-            container = Container(ctx=ctx, site=(*current_view.container.site, address))
-            current_view = view_type(container, registry, parent=current_view)  # type: ignore[call-arg]
+        container_cls = _Container = Container
 
-    # Slow-path the remaining dynamic segments
-    for address, expected_type in path[static_end:]:
-        current_view = open_child_view(current_view, address, expected_type)
+    ctx = start_view.container.ctx
+    registry = start_view.registry
+    current_view = start_view
+    for address, view_type in path:
+        static = getattr(type(current_view), "is_address_static", None)
+        if static is not None and static(address):
+            # Fast path: the parent's Translation is the identity, so the
+            # child sits at (*site, address). Still one View per level (pure
+            # allocation) so the parent chain holds.
+            container = container_cls(ctx=ctx, site=(*current_view.container.site, address))
+            current_view = view_type(container, registry, parent=current_view)  # type: ignore[call-arg]
+        else:
+            current_view = open_child_view(current_view, address, view_type)
 
     return current_view
 
@@ -247,7 +256,7 @@ def navigate_and_ensure(
     Sibling of ``navigate_view`` for the write path. Every missing level
     is created by its parent view (``ensure_child``): stamped with the
     DECLARED view type's structure, its ``_ensure_internal_layout`` hook
-    run (e.g. building ``<keys>/`` + ``<data>/`` sub-containers on
+    run (e.g. building the ``__keys__`` + ``__log__`` Items on
     log/indexed dict views), and recorded by the parent's
     ``_on_child_created`` (a ``DictView`` bumps its length, an indexed
     dict records the key).

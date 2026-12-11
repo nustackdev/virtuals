@@ -16,6 +16,7 @@ from virtuals.view import (
     ObservableBase,
     UnsafePrimitiveOpsBase,
     ViewBase,
+    item_change,
 )
 
 
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
         ReactiveSetProtocol,
         Sizeable,
     )
+    from virtuals.tkv.observer import SubscriptionOptions
 
 
 __all__ = ["SetView"]
@@ -72,6 +74,10 @@ class SetView(
     STRUCTURE: ClassVar[ContainerStructure] = ContainerStructure(4)
     PROTOCOL: ClassVar[ContainerProtocol] = ContainerProtocol.SET | ContainerProtocol.MUTABLE
     CONTAINER_CLS: ClassVar[type] = set
+
+    def on_len_change(self) -> SubscriptionOptions:
+        """Fires when the length changes (the ``__len__`` Item)."""
+        return item_change(self.container, self.LEN_ITEM)
 
     def _make_key(self, value: object) -> str:
         """Convert value to storage key.
@@ -182,7 +188,10 @@ class SetView(
         Yields:
             Values in set
         """
+        items = self.ITEMS  # the ``__len__`` Item sits among the member hashes
         for key in self.container.iter_child_keys(strict=True):
+            if key in items:
+                continue
             stored_value = self.container.get_child_primitive(key)
             if not is_empty(stored_value):
                 yield stored_value
@@ -193,7 +202,7 @@ class SetView(
             return  # clear of nothing is not a write: the view stays absent
         self.ensure_created()
         self.container.clear_children()
-        # Reset length metadata
+        # Reset the length Item
         self._set_length(0)
 
     # =========================================================================

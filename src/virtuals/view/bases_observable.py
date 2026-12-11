@@ -9,9 +9,9 @@ This module provides reusable bases for common patterns:
 from __future__ import annotations
 
 from logging import getLogger
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, ClassVar, TypeVar
 
-from virtuals.tkv.filter import PrefixFilter, WildcardFilter
+from virtuals.tkv.filter import Filter, Not, Or, PrefixFilter, WildcardFilter
 from virtuals.tkv.observer import SubscriptionOptions
 
 from .bases import AddressMappingBase
@@ -26,11 +26,38 @@ __all__ = [
     "ChildObservableBase",
     "DescendantsObservableBase",
     "ObservableBase",
+    "entries_change",
+    "item_change",
 ]
 
 logger = getLogger(__name__)
 
 A = TypeVar("A")
+
+
+def entries_change(container: Container, items: frozenset[str]) -> SubscriptionOptions:
+    """Subscription options for writes one level below a view, Items excluded.
+
+    Views without Items get the bare wildcard; the others add one negated
+    prefix per Item, which routes and indexes like the wildcard.
+    """
+    site = container.site
+    children: Filter = WildcardFilter(pattern=(*site, "*"))
+    if items:
+        excluded = [PrefixFilter(prefix=(*site, name)) for name in sorted(items)]
+        children = children & Not(
+            filter=excluded[0] if len(excluded) == 1 else Or(filters=tuple(excluded))
+        )
+    return SubscriptionOptions(children)
+
+
+def item_change(container: Container, name: str) -> SubscriptionOptions:
+    """Subscription options for one Item of a view and its subtree.
+
+    For views exposing a named watch on their own state (``on_len_change``,
+    ``on_order_change``).
+    """
+    return SubscriptionOptions(PrefixFilter(prefix=(*container.site, name)))
 
 
 class ObservableBase:
@@ -62,7 +89,7 @@ class ObservableBase:
             >>> sub.bind(callback)
             >>> sub.close()
         """
-        return SubscriptionOptions(PrefixFilter(prefix=self.container.logical_site))
+        return SubscriptionOptions(PrefixFilter(prefix=(self.container.site)))
 
 
 class ChildObservableBase(AddressMappingBase[A]):
@@ -82,6 +109,8 @@ class ChildObservableBase(AddressMappingBase[A]):
         >>> # ... later
         >>> sub.close()
     """
+
+    ITEMS: ClassVar[frozenset[str]]
 
     def on_child_change(self, address: A) -> SubscriptionOptions:
         """Build subscription options for a specific child and its subtree.
@@ -105,7 +134,7 @@ class ChildObservableBase(AddressMappingBase[A]):
             >>> sub.close()
         """
         normalized = self.normalize_address(address)
-        child_full_site = (*self.container.logical_site, normalized)
+        child_full_site = (*self.container.site, normalized)
         return SubscriptionOptions(filter=PrefixFilter(prefix=child_full_site))
 
     def on_children_change(self) -> SubscriptionOptions:
@@ -117,6 +146,9 @@ class ChildObservableBase(AddressMappingBase[A]):
         compound child changing deeper needs ``on_child_change(address)`` or
         ``on_descendants_change``.
 
+        Fires for Entries only: the view's own Items (``ITEMS``, e.g. a
+        list's ``__len__``) are excluded. ``on_change`` covers them.
+
         Returns:
             SubscriptionOptions describing the filter shape.
 
@@ -126,10 +158,7 @@ class ChildObservableBase(AddressMappingBase[A]):
             >>> sub.bind(callback)
             >>> sub.close()
         """
-        child_full_site = (*self.container.logical_site, "*")
-        return SubscriptionOptions(
-            WildcardFilter(pattern=child_full_site),
-        )
+        return entries_change(self.container, self.ITEMS)
 
 
 class DescendantsObservableBase:
@@ -154,7 +183,13 @@ class DescendantsObservableBase:
         address: site_.SiteSegment,
         *addresses: site_.SiteSegment,
     ) -> SubscriptionOptions:
-        """Build subscription options for descendants matching a pattern.
+        """Build subscription options for Sites matching a pattern below this view.
+
+        Site level: the pattern is made of stored segments relative to the
+        view's site, not Addresses. Nothing is translated or filtered, so a
+        ``*`` matches Entries and Items alike, and segments below translating
+        views must be given as stored (a list's ``-1`` is not resolved). The
+        pattern matches keys of exactly its length.
 
         Args:
             address: First address segment in the pattern
@@ -170,5 +205,5 @@ class DescendantsObservableBase:
             >>> sub.close()
         """
         pattern = (address, *addresses)
-        wildcard_site = (*self.container.logical_site, *pattern)
+        wildcard_site = (*self.container.site, *pattern)
         return SubscriptionOptions(WildcardFilter(pattern=wildcard_site))

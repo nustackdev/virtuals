@@ -17,12 +17,12 @@ from ..filter import (
     And,
     Filter,
     LengthFilter,
+    Not,
     Or,
     PrefixFilter,
     SuffixFilter,
     WildcardFilter,
 )
-from .logical import has_private_layer
 
 
 if TYPE_CHECKING:
@@ -134,9 +134,9 @@ class SubscriptionRegistry:
 
         elif isinstance(filt, And):
             self._composite_subscriptions.add(subscription)
-            # Index by first filter only (all must match, so first suffices for narrowing)
+            # Index by one filter only (all must match, so one suffices for narrowing)
             if filt.filters:
-                self._index_filter(subscription, filt.filters[0])
+                self._index_filter(subscription, _narrowing(filt))
 
         elif isinstance(filt, Or):
             self._composite_subscriptions.add(subscription)
@@ -204,7 +204,7 @@ class SubscriptionRegistry:
         elif isinstance(filt, And):
             self._composite_subscriptions.discard(subscription)
             if filt.filters:
-                self._unindex_filter(subscription, filt.filters[0])
+                self._unindex_filter(subscription, _narrowing(filt))
 
         elif isinstance(filt, Or):
             self._composite_subscriptions.discard(subscription)
@@ -259,17 +259,12 @@ class SubscriptionRegistry:
 
             # Check unindexed subscriptions (custom filters) - must verify all
             for sub in self._unindexed_subscriptions:
-                matches.add(sub)
+                if sub.filter.matches(key):
+                    matches.add(sub)
 
-            # Verify all candidates with full filter (handles composites
-            # correctly). A key with a bookkeeping segment goes only to
-            # subscriptions that opted in (see logical); the filter itself
-            # is never inspected.
+            # Verify all candidates with full filter (handles composites correctly)
             verified_matches: list[Subscription] = []
-            private = has_private_layer(key)
             for sub in matches:
-                if private and not sub.options.see_private:
-                    continue
                 if sub.filter.matches(key):
                     verified_matches.append(sub)
 
@@ -314,3 +309,15 @@ class SubscriptionRegistry:
         """Check if subscription is in the registry."""
         with self._lock:
             return subscription in self._all_subscriptions
+
+
+def _narrowing(filt: And) -> Filter:
+    """The child of an `And` to index it by: the first that is not a `Not`.
+
+    A negation narrows nothing in the index (it would land with the custom
+    filters, checked on every key), so `And(f, Not(g))` is indexed like `f`.
+    """
+    for f in filt.filters:
+        if not isinstance(f, Not):
+            return f
+    return filt.filters[0]

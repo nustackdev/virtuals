@@ -5,7 +5,6 @@ from itertools import islice
 import pytest
 
 from virtuals._views import EagerIndexedDictView, LazyIndexedDictView
-from virtuals._views.indexed_dict_view import _DATA, _KEYS
 from virtuals.view import ViewBase
 
 
@@ -463,7 +462,7 @@ def test_lazy_indexed_reversed_items_matches_slice(indexed_dict_factory):
 
 
 # ============================================================================
-# WATCHES: logical keys; the data layer is dropped, the key list is private
+# WATCHES: entries one step under the site, as on a plain dict
 # ============================================================================
 
 
@@ -487,20 +486,22 @@ def test_indexed_dict_watches_fire_on_data_writes():
         assert len(hits["change"]) == 1
         assert hits["desc"] == []
 
-        # A new key: the children watch fires on the data row only, never
-        # on the key list.
+        # A new key: the children watch fires on the Entry row only, never
+        # on the key list (its rows sit one level deeper, under the Item).
+        # on_change covers the whole site, the key list Item included.
         hits = h.run(lambda v: v.__setitem__("d", 4))
         assert hits["child_b"] == []
-        assert len(hits["children"]) == 1
-        assert all(_KEYS not in k.raw for k in hits["change"])
+        assert [k[-1] for k in hits["children"]] == ["d"]
+        assert any(k[-1] == "d" for k in hits["change"])
+        assert any("__keys__" in k for k in hits["change"])
 
         # A nested write under c matches the descendants pattern.
         hits = h.run(lambda v: v.__setitem__("c", {"n": 1}))
         assert any(k[-2:] == ("c", "n") for k in hits["desc"])
         assert hits["child_b"] == []
 
-        # Delete of b: fires b's watch, and rewriting the key list stays quiet.
+        # Delete of b: fires b's watch; the children watch sees only b,
+        # never the key list rewrite.
         hits = h.run(lambda v: v.__delitem__("b"))
         assert len(hits["child_b"]) == 1
-        assert len(hits["children"]) == 1
-        assert all(_DATA in k.raw for k in hits["change"])
+        assert [k[-1] for k in hits["children"]] == ["b"]

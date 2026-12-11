@@ -72,11 +72,6 @@ class FlatDictView(
     PROTOCOL: ClassVar[ContainerProtocol] = ContainerProtocol.MAPPING | ContainerProtocol.MUTABLE
     CONTAINER_CLS: ClassVar[type] = dict
 
-    @classmethod
-    def is_address_static(cls, address: object) -> bool:
-        """Dict keys are always passthrough — no normalization needed."""
-        return True
-
     def normalize_address(self, address: str | int) -> str | int:
         """Passthrough - no normalization needed."""
         return address
@@ -202,10 +197,6 @@ class FlatDictView(
             self.clear()
         for key, val in value.items():
             self._put_child_primitive(key, val)
-
-    def _rebuild_bookkeeping(self) -> None:
-        """Drop the stored counter older versions kept; length is live now."""
-        self.container.delete_metadata("__len__")
 
 
 class _FlatValuesView(ValuesView):

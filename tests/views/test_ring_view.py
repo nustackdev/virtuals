@@ -60,8 +60,11 @@ def test_ring_without_capacity_reads_but_refuses_writes(ring_factory, root_view)
 
 
 def _seqs(ring):
-    """The sequence numbers the ring's rows are stored under: storage keys, never handed out."""
-    return list(ring.container.iter_child_keys())
+    """The sequence numbers the ring's rows are stored under: storage keys, never handed out.
+
+    The ``__next__`` Item, a str child sorting after them, is left out.
+    """
+    return [k for k in ring.container.iter_child_keys() if k != "__next__"]
 
 
 def test_append_drops_oldest_past_capacity(ring_factory):

@@ -115,7 +115,7 @@ class DictView(
         # Check if key is new before setting
         is_new = not self.container.exists_child(address)
         self._set_child_value(address, value)
-        # Update length metadata if new key
+        # Update the length Item if new key
         if is_new:
             self._increment_length()
 
@@ -132,7 +132,7 @@ class DictView(
         if not self.container.exists_child(address):
             raise KeyError(address)
         self.container.delete_child(address)
-        # Update length metadata
+        # Update the length Item
         self._decrement_length()
 
     def __contains__(self, obj: str | int) -> bool:
@@ -152,7 +152,10 @@ class DictView(
         Yields:
             Keys in storage order
         """
-        yield from self.container.iter_child_keys()
+        items = self.ITEMS  # the ``__len__`` counter Item is not a key
+        for address in self.container.iter_child_keys():
+            if address not in items:
+                yield address
 
     def values(self) -> Generator[object, None, None]:
         """Get all values.
@@ -161,6 +164,8 @@ class DictView(
             Values in storage order
         """
         for address, info in self.container.iter_children():
+            if address in self.ITEMS:
+                continue
             if info.node_type == NodeType.PRIMITIVE:
                 yield info.primitive_value
             elif info.node_type == NodeType.CONTAINER:
@@ -173,6 +178,8 @@ class DictView(
             (key, value) tuples in storage order
         """
         for address, info in self.container.iter_children():
+            if address in self.ITEMS:
+                continue
             if info.node_type == NodeType.PRIMITIVE:
                 yield address, info.primitive_value
             elif info.node_type == NodeType.CONTAINER:
@@ -219,7 +226,7 @@ class DictView(
         """Remove all items."""
         self.ensure_created()
         self.container.clear_children()
-        # Reset length metadata
+        # Reset the length Item
         self._set_length(0)
 
     def update(self, other: PyMapping[str | int, object] | None = None, **kwargs: object) -> None:
@@ -261,5 +268,5 @@ class DictView(
             self._set_child_value(address, val)
             count += 1
 
-        # Set final length metadata
+        # Set final length
         self._set_length(count)
