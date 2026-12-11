@@ -12,11 +12,12 @@ This module provides reusable bases that encapsulate common view patterns:
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from logging import getLogger
-from typing import TYPE_CHECKING, Generic, TypeVar, cast
+from typing import TYPE_CHECKING, ClassVar, Generic, TypeVar, cast
 
 from virtuals.container import Container, NodeType, node_ops
-from virtuals.types import EMPTY, Empty, is_empty
+from virtuals.types import Empty, is_empty
 
 from .exceptions import KeyNotFoundError
 
@@ -35,6 +36,7 @@ __all__ = [
     "ChildNestedSetBase",
     "ChildPrimitiveSetBase",
     "Faceted",
+    "ItemNamesGuardBase",
     "LazyChildReadBase",
     "LiveChildrenCountBase",
     "MetadataBasedChildrenCountBase",
@@ -48,11 +50,19 @@ A = TypeVar("A")
 ViewT = TypeVar("ViewT", bound="View")
 
 
-class MetadataBasedChildrenCountBase:
-    """Base for views that track children count via metadata.
+_LEN = "__len__"
+"""Item holding a counted view's stored length, directly under its site."""
 
-    Provides __len__ implementation and helper methods for maintaining
-    the "__len__" metadata field efficiently.
+
+class MetadataBasedChildrenCountBase:
+    """Base for views that track their children count in a stored counter.
+
+    Provides __len__ implementation and helper methods for maintaining the
+    counter. The counter is an Item of the view: a primitive row named
+    ``__len__`` directly under the view's site, beside its Entries. The
+    views using it address Entries by int index, set member hash or kh57
+    code, so no Entry can be named ``__len__``; their child scans skip the
+    Item by name (``ITEMS``).
 
     Type Parameters:
         A: Address type for children
@@ -66,6 +76,9 @@ class MetadataBasedChildrenCountBase:
     """
 
     container: Container
+    ITEMS: ClassVar[frozenset[str]] = frozenset({_LEN})
+    LEN_ITEM: ClassVar[str] = _LEN
+    """The Item holding the stored length."""
 
     def __len__(self) -> int:
         """Get number of children.
@@ -75,9 +88,9 @@ class MetadataBasedChildrenCountBase:
         ``ContainerNotFoundError`` (a ``KeyError``) on one never written.
 
         Returns:
-            Number of children tracked in metadata
+            Number of children tracked in the counter
         """
-        length = self.container.get_metadata("__len__", default=EMPTY)
+        length = self.container.get_child_primitive_unsafe(_LEN)
         if is_empty(length) or length is None:
             self.container.require_exists()
             return 0
@@ -89,19 +102,18 @@ class MetadataBasedChildrenCountBase:
         For writes and index math, where an absent container acts as an
         empty one (point reads raise ``IndexError``, writes create).
         """
-        length = cast("int", self.container.get_metadata("__len__", default=0))
-        return int(length) if length is not None else 0
+        length = self.container.get_child_primitive_unsafe(_LEN)
+        return 0 if is_empty(length) or length is None else int(cast("int", length))
 
     def _increment_length(self) -> None:
         """Increment children count by 1."""
-        current_len = cast("int", self.container.get_metadata("__len__", default=0))
-        self.container.put_metadata("__len__", int(current_len) + 1)
+        self._set_length(self._len() + 1)
 
     def _decrement_length(self) -> None:
         """Decrement children count by 1."""
-        current_len = cast("int", self.container.get_metadata("__len__", default=0))
-        if current_len and int(current_len) > 0:
-            self.container.put_metadata("__len__", int(current_len) - 1)
+        current_len = self._len()
+        if current_len > 0:
+            self._set_length(current_len - 1)
 
     def _set_length(self, n: int) -> None:
         """Set children count to specific value.
@@ -109,16 +121,16 @@ class MetadataBasedChildrenCountBase:
         Args:
             n: New length value
         """
-        self.container.put_metadata("__len__", n)
+        self.container.put_child_primitive(_LEN, n, validate=False, validate_parent=False)
 
     def _update_count(self) -> None:
-        """Update length metadata by counting direct children.
+        """Update the counter by counting direct children, the counter Item skipped.
 
-        Iterates over all direct children and updates the __len__ metadata.
         Useful for ensuring consistency or recovering from operations that
         bypass the increment/decrement helpers.
         """
-        count = sum(1 for _ in self.container.iter_child_keys())
+        items = self.ITEMS
+        count = sum(1 for key in self.container.iter_child_keys() if key not in items)
         self._set_length(count)
 
     def _rebuild_bookkeeping(self) -> None:
@@ -143,6 +155,51 @@ class KeyedChildrenCountBase(MetadataBasedChildrenCountBase):
     def _on_child_created(self, address: site_.SiteSegment) -> None:
         """Count every new child, however it was created."""
         self._increment_length()
+
+
+class ItemNamesGuardBase:
+    """Guard for keyed views whose Entry addresses could equal one of their Item names.
+
+    An indexed dict keeps its Items (``__keys__``, ``__order__``, ...)
+    directly under its site, beside its Entries, and its Entry addresses are
+    any str. So a write under an Item's name is refused here, before
+    anything is written: one frozenset lookup per write (``ITEMS`` of the
+    view, a handful of names). Read paths that could hand an Item back as an
+    Entry check the same set in the view itself. Views whose addresses can
+    never collide (int indices, member hashes) do not use this base.
+    """
+
+    ITEMS: ClassVar[frozenset[str]]
+
+    def _reject_bad_key(self, address: object) -> None:
+        """Also raise TypeError on an address that names one of this view's Items."""
+        super()._reject_bad_key(address)  # type: ignore[misc]
+        if address in self.ITEMS:
+            raise TypeError(f"view key {address!r} names an item of {type(self).__name__}")
+
+    def _reject_empty_in(self, value: object) -> object:
+        """Also refuse a bulk write whose mapping names an Item, before the first write.
+
+        One lookup per Item name for a mapping; a plain iterable of keys
+        (``FractionalIndexedDictView.store``) is searched once per Item name.
+        """
+        value = super()._reject_empty_in(value)  # type: ignore[misc]
+        if isinstance(value, Mapping | list | tuple):
+            for name in self.ITEMS:
+                if name in value:
+                    raise TypeError(f"view key {name!r} names an item of {type(self).__name__}")
+        return value
+
+    def _ensure_child_view(self, child: View) -> bool:
+        """Refuse to create or adopt a child at one of this view's Item names.
+
+        Covers the doors that reach a child without a key check
+        (``ensure_child``, a write through a navigated child view).
+        """
+        if child.container.site[-1] in self.ITEMS:
+            name = child.container.site[-1]
+            raise TypeError(f"view key {name!r} names an item of {type(self).__name__}")
+        return super()._ensure_child_view(child)  # type: ignore[misc]
 
 
 class LiveChildrenCountBase:
@@ -244,12 +301,11 @@ class ChildNavigationBase(AddressMappingBase[A]):
         return view(child_container, self.registry, parent=self)  # type: ignore[call-arg]
 
     def child_site(self, address: A) -> site_.Site:
-        """Full stored site of the child at ``address``, data-layer segments included.
+        """Full stored site of the child at ``address``: one segment under this view's site.
 
-        The address is normalized as every read and write normalizes it, and
-        the child lives under the view's children container: the view's own
-        container, or ``<data>/`` for the indexed dicts. ``logical_key`` of
-        the result is the path a watcher sees. The child need not exist.
+        The view's Translation of an Address to its SiteSegment: the address
+        is normalized as every read and write normalizes it. The child need
+        not exist.
 
         Args:
             address: Child address (will be normalized)
@@ -260,8 +316,7 @@ class ChildNavigationBase(AddressMappingBase[A]):
         Raises:
             IndexError, KeyError: If address invalid after normalization
         """
-        children = self._children_container()  # type: ignore[attr-defined]
-        return (*children.site, self.normalize_address(address))
+        return (*self.container.site, self.normalize_address(address))
 
 
 class ChildNestedGetBase:
@@ -568,8 +623,7 @@ class ChildNestedSetBase:
         )
 
         # Create child container through this view
-        children = self._children_container()  # type: ignore[attr-defined]
-        child_container = Container(ctx=children.ctx, site=(*children.site, address))
+        child_container = Container(ctx=self.container.ctx, site=(*self.container.site, address))
         child_view = view_class(container=child_container, registry=self.registry, parent=self)  # type: ignore[call-arg]
         created = self._ensure_child_view(child_view)  # type: ignore[attr-defined]
 
@@ -636,8 +690,7 @@ class PrimitiveOpsBase:
 
     def _primitive_read(self, address: site_.SiteSegment) -> object:
         """Read a value stored as a single primitive blob."""
-        children = self._children_container()  # type: ignore[attr-defined]
-        return children.ctx.get((*children.site, address))
+        return self.container.ctx.get((*self.container.site, address))
 
     def _primitive_write(self, address: site_.SiteSegment, value: object) -> None:
         """Write a value as a single primitive blob.
@@ -674,7 +727,7 @@ class UnsafePrimitiveOpsBase:
     No parent bookkeeping: these bypass ``_on_child_created`` and write at
     the view's own container site. A NEW key written this way is not
     counted or indexed by views that keep counts or indexes (``SetView``
-    ``__len__``, indexed dicts' ``<keys>``), so ``len()`` and key
+    ``__len__``, indexed dicts' ``__keys__``), so ``len()`` and key
     iteration can miss it. Overwriting existing keys, or views that count
     live (``DictView``, ``FlatDictView``, ``LightDictView``), are
     unaffected. ``rebuild_bookkeeping`` repairs counts after the fact.
@@ -726,11 +779,14 @@ class UnsafePrimitiveOpsBase:
     def _unsafe_primitive_scan_values(self) -> Generator[object, None, None]:
         """Scan all direct primitive child values — raw storage scan.
 
+        The view's own Items (``ITEMS``, e.g. a list's ``__len__``) are not
+        Entries and are skipped; a view without Items scans with no check.
+
         Yields:
             Raw primitive values
         """
-        yield from self.container.iter_child_primitive_values()
+        yield from self.container.iter_child_primitive_values(skip=self.ITEMS)  # type: ignore[attr-defined]
 
     def _unsafe_primitive_clear(self) -> None:
-        """Delete all direct primitive children — scan + delete each."""
-        self.container.clear_children_primitives_unsafe()
+        """Delete all direct primitive children — scan + delete each. The view's Items are kept."""
+        self.container.clear_children_primitives_unsafe(skip=self.ITEMS)  # type: ignore[attr-defined]

@@ -203,10 +203,6 @@ class FlatDictView(
         for key, val in value.items():
             self._put_child_primitive(key, val)
 
-    def _rebuild_bookkeeping(self) -> None:
-        """Drop the stored counter older versions kept; length is live now."""
-        self.container.delete_metadata("__len__")
-
 
 class _FlatValuesView(ValuesView):
     """Efficient ValuesView for FlatDictView — single-pass iteration."""

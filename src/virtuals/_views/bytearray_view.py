@@ -15,6 +15,7 @@ from virtuals.view import (
     ObservableBase,
     UnsafePrimitiveOpsBase,
     ViewBase,
+    item_change,
 )
 
 from ._index import require_int_index
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
         Initializable,
         Subscriptable,
     )
+    from virtuals.tkv.observer import SubscriptionOptions
 
 
 __all__ = ["ByteArrayView"]
@@ -61,6 +63,10 @@ class ByteArrayView(
     STRUCTURE: ClassVar[ContainerStructure] = ContainerStructure(6)
     PROTOCOL: ClassVar[ContainerProtocol] = ContainerProtocol.MUTABLE | ContainerProtocol.INDEXED
     CONTAINER_CLS: ClassVar[type] = bytearray
+
+    def on_len_change(self) -> SubscriptionOptions:
+        """Fires when the length changes (the ``__len__`` Item)."""
+        return item_change(self.container, self.LEN_ITEM)
 
     @classmethod
     def is_address_static(cls, address: object) -> bool:

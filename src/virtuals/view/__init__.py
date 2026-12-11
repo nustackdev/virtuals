@@ -18,6 +18,7 @@ from .bases import (
     ChildNestedSetBase,
     ChildPrimitiveSetBase,
     Faceted,
+    ItemNamesGuardBase,
     KeyedChildrenCountBase,
     LazyChildReadBase,
     LiveChildrenCountBase,
@@ -29,6 +30,8 @@ from .bases_observable import (
     ChildObservableBase,
     DescendantsObservableBase,
     ObservableBase,
+    entries_change,
+    item_change,
 )
 from .exceptions import (
     AddressNotFoundError,
@@ -56,6 +59,7 @@ __all__ = [  # noqa: RUF022
     "UnsafePrimitiveOpsBase",
     "ChildObservableBase",
     "DescendantsObservableBase",
+    "ItemNamesGuardBase",
     "KeyedChildrenCountBase",
     "LiveChildrenCountBase",
     "MetadataBasedChildrenCountBase",
@@ -67,4 +71,6 @@ __all__ = [  # noqa: RUF022
     "ViewOperationError",
     "ViewRegistry",
     "is_view_key",
+    "entries_change",
+    "item_change",
 ]

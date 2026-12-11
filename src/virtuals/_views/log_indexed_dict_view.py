@@ -1,39 +1,38 @@
 """LogIndexedDictView — dict view with append-only log key index.
 
-Layout under the view's container (``<keys>``, ``<log>`` and ``<data>`` are
-segments marked by a reserved sign, U+E002 bookkeeping and U+E001 data
-layer, see ``virtuals.tkv.observer.logical``)::
+Layout under the view's container::
 
     site/
-    ├── <keys>/      # append-only log (timestamp+uuid entries)
+    ├── __keys__/    # Item: append-only log (timestamp+uuid entries)
     │   ├── 1711446123456-a1b2c3: "mint1"
     │   ├── 1711446123457-d4e5f6: "mint2"
     │   └── ...
-    ├── <log>/       # reverse index: actual key -> its log key (point delete)
+    ├── __log__/     # Item: reverse index, actual key -> its log key (point delete)
     │   ├── mint1: 1711446123456-a1b2c3
     │   └── mint2: 1711446123457-d4e5f6
-    └── <data>/      # actual dict children (nested, with controlled granularity)
-        ├── mint1/
-        │   ├── field1: value
-        │   └── field2: {compound}   ← primitive if declared so
-        └── mint2/
-            └── ...
+    ├── mint1/       # Entries, one step under the site (nested, with
+    │   ├── field1: value          controlled granularity)
+    │   └── field2: {compound}   ← primitive if declared so
+    └── mint2/
+        └── ...
+
+The keys ``"__keys__"`` and ``"__log__"`` name Items and are refused.
 
 Multi-writer safe: each writer generates unique log keys independently
 (timestamp_ms + uuid fragment). No shared state, no append contention.
 
-No ``__len__`` metadata. Length is O(n) via ``<keys>/`` scan (rows are
+No stored length. Length is O(n) via ``__keys__`` scan (rows are
 primitives, so the scan is tight); ``bool()`` is one seek. Delete is a
 point op: the reverse index gives the log key in one get. Data written
-before ``<log>/`` existed has no reverse row and falls back to a log
+before ``__log__`` existed has no reverse row and falls back to a log
 scan on delete; ``rebuild_bookkeeping()`` fills the index.
 
-Ordered enumeration via ``<keys>/`` prefix scan (lexicographic =
-chronological). Direct lookup via ``<data>.[key]`` (skips ``<keys>``).
+Ordered enumeration via ``__keys__`` prefix scan (lexicographic =
+chronological). Direct lookup via ``site/<key>`` (skips ``__keys__``).
 
 Cursors. ``keys(after=id, limit=)`` and ``reversed_keys(before=id, limit=)``
 page by an item's own id: the reverse index gives its log key in one get,
-then one seek into ``<keys>/``. An id that is gone raises KeyError, like
+then one seek into ``__keys__``. An id that is gone raises KeyError, like
 ``FractionalIndexedDictView``: its log slot went with it. Streams that must
 resume past deleted rows hold the log key instead
 (``keys_with_log_keys(after=)``, ``next_key_after``).
@@ -49,8 +48,7 @@ from typing import TYPE_CHECKING, ClassVar, cast
 
 from virtuals.collections import DictMethods, ReactiveMappingBase
 from virtuals.container import Container, ContainerProtocol, ContainerStructure, NodeType
-from virtuals.tkv.filter import LengthFilter, PrefixFilter, WildcardFilter
-from virtuals.tkv.observer import SubscriptionOptions, data_layer, private_layer
+from virtuals.tkv.filter import LengthFilter, PrefixFilter
 from virtuals.tkv.storage import StorageScanOptions
 from virtuals.types import EMPTY, Empty, Value, is_empty
 from virtuals.view import (
@@ -61,6 +59,7 @@ from virtuals.view import (
     ChildPrimitiveSetBase,
     DescendantsObservableBase,
     Faceted,
+    ItemNamesGuardBase,
     KeyNotFoundError,
     LazyChildReadBase,
     ObservableBase,
@@ -68,6 +67,7 @@ from virtuals.view import (
     UnsafePrimitiveOpsBase,
     ViewBase,
     is_view_key,
+    item_change,
 )
 
 from ._keys_view import ReversibleKeysView
@@ -77,6 +77,8 @@ if TYPE_CHECKING:
     from collections.abc import Generator
     from collections.abc import Mapping as PyMapping
 
+    from virtuals.tkv.observer import SubscriptionOptions
+
 
 __all__ = [
     "EagerLogIndexedDictView",
@@ -84,9 +86,11 @@ __all__ = [
     "LogIndexedDictViewBase",
 ]
 
-_KEYS = private_layer("keys")  # marked: bookkeeping, watched by name only
-_LOG = private_layer("log")  # marked: bookkeeping
-_DATA = data_layer("data")  # marked: holds the logical children
+_KEYS = "__keys__"
+"""Item: the append-only log, log key -> actual key."""
+_LOG = "__log__"
+"""Item: the reverse index, actual key -> log key."""
+_ITEMS = frozenset({_KEYS, _LOG})
 
 _MISSING = object()
 """``first`` / ``last`` called with no default."""
@@ -132,14 +136,16 @@ class LogIndexedDictViewBase(
     PrimitiveOpsBase,
     UnsafePrimitiveOpsBase,
     Faceted,
+    ItemNamesGuardBase,
     ViewBase,
     ReactiveMappingBase[str | int, object],
     DictMethods[str | int, object],
 ):
     """Dict view with append-only log key index for multi-writer safety.
 
-    Uses ``<keys>/`` as a timestamp+uuid append-only log and ``<data>/``
-    for nested data with controlled granularity. No ``__len__`` metadata.
+    Uses the ``__keys__`` Item as a timestamp+uuid append-only log; Entries
+    sit directly under the site, nested with controlled granularity. No
+    stored length.
 
     Multi-writer safe: each writer generates unique log keys independently.
     Pages by item id: ``keys(after=id, limit=)``, ``reversed_keys(before=id, limit=)``.
@@ -147,26 +153,17 @@ class LogIndexedDictViewBase(
 
     STRUCTURE: ClassVar[ContainerStructure] = ContainerStructure(15)
     PROTOCOL: ClassVar[ContainerProtocol] = ContainerProtocol.MAPPING | ContainerProtocol.MUTABLE
+    ITEMS: ClassVar[frozenset[str]] = _ITEMS
 
     @classmethod
     def is_address_static(cls, address: object) -> bool:
-        return False
+        """Keys pass through: an Entry is one segment under the site, as on a dict."""
+        return True
 
     def normalize_address(self, address: str | int) -> str | int:
         return address
 
-    # -- Internal containers -----------------------------------------------
-
-    def _data_container(self) -> Container:
-        """Container for actual dict data children."""
-        return Container(
-            ctx=self.container.ctx,
-            site=(*self.container.site, _DATA),
-        )
-
-    def _children_container(self) -> Container:
-        """Children live under ``<data>/``."""
-        return self._data_container()
+    # -- Items -------------------------------------------------------------
 
     def _keys_container(self) -> Container:
         """Container for the append-only log key index."""
@@ -183,12 +180,12 @@ class LogIndexedDictViewBase(
         )
 
     def _ensure_internal_layout(self) -> None:
-        """Materialize ``<data>/``, ``<keys>/`` and ``<log>/`` sub-containers.
+        """Materialize the ``__keys__`` and ``__log__`` Items.
 
         Called from ``ensure_created`` (via the base hook) after this view's
         own marker is stamped. Idempotent.
         """
-        for name in (_DATA, _KEYS, _LOG):
+        for name in (_KEYS, _LOG):
             self.container.create_child_container(
                 name,
                 structure=ContainerStructure(1),
@@ -201,7 +198,7 @@ class LogIndexedDictViewBase(
     def _append_log_key(self, actual_key: str | int) -> str:
         """Append a key to the log index. Returns the generated log key.
 
-        One ``<keys>`` put and one ``<log>`` put (the reverse row that
+        One ``__keys__`` put and one ``__log__`` put (the reverse row that
         makes delete a point op).
         """
         log_key = _generate_log_key()
@@ -221,7 +218,7 @@ class LogIndexedDictViewBase(
         """Log key of a key that holds data, EMPTY if the log never recorded it.
 
         One reverse-index get, one get to confirm the log row still names
-        this key. A missing reverse row (data logged before ``<log>/``
+        this key. A missing reverse row (data logged before ``__log__``
         existed) or a stale one (a writer that does not maintain the index
         deleted and re-set the key) falls back to a log scan.
         """
@@ -247,18 +244,20 @@ class LogIndexedDictViewBase(
     # -- Bookkeeping -------------------------------------------------------
 
     def _on_child_created(self, address: str | int) -> None:
-        """Log every new child's key into ``<keys>/``, exactly once."""
+        """Log every new child's key into ``__keys__``, exactly once."""
         self._append_log_key(address)
 
     def _rebuild_bookkeeping(self) -> None:
-        """Rebuild ``<keys>/`` and ``<log>/`` from the children in ``<data>/``.
+        """Rebuild ``__keys__`` and ``__log__`` from the Entries under the site.
 
         Keeps the first log entry of every key that still holds data, drops
         stale and repeated entries, realigns the reverse index, then logs
         keys the index never recorded in storage scan order.
         """
         self._ensure_internal_layout()
-        data_keys = list(self._data_container().iter_child_keys(validate=False))
+        data_keys = [
+            key for key in self.container.iter_child_keys(validate=False) if key not in _ITEMS
+        ]
         present = set(data_keys)
         kc = self._keys_container()
         lc = self._log_container()
@@ -285,21 +284,18 @@ class LogIndexedDictViewBase(
                 self._append_log_key(key)  # type: ignore[arg-type]
 
     # -- Observability -----------------------------------------------------
-    # Data lives under a marked data layer, which the notification path
-    # drops, so the base watches (on_change, on_child_change,
-    # on_descendants_change) already see logical paths. Log-key and reverse
-    # index rows are marked private and reach only watches that opt in:
-    # on_children_change, over the log keys.
+    # Entries are one step under the site, so the base watches match real
+    # writes as they are; on_children_change excludes the Items. on_change
+    # also wakes on the Items' rows, which change only with an Entry (or on
+    # rebuild_bookkeeping).
 
-    def on_children_change(self) -> SubscriptionOptions:
-        """Fires once per new key ever added.
+    def on_order_change(self) -> SubscriptionOptions:
+        """Fires when the order changes: a key minted into the ``__keys__`` log.
 
-        Watches <keys>/ appends, which happen exactly once when
-        `__setitem__` sees `is_new`. New mints appear here; replacements
-        of an existing key don't.
+        A key is appended exactly once, when `__setitem__` sees it new;
+        replacing an existing key's value does not change the order.
         """
-        keys_site = (*self.container.logical_site, _KEYS)
-        return SubscriptionOptions(WildcardFilter(pattern=(*keys_site, "*")), see_private=True)
+        return item_change(self.container, _KEYS)
 
     def _scan_log_keys(
         self,
@@ -310,7 +306,7 @@ class LogIndexedDictViewBase(
         limit: int | None = None,
         strict: bool = True,
     ) -> Generator[tuple[str, str | int], None, None]:
-        """Scan <keys>/ log entries.
+        """Scan ``__keys__`` log entries.
 
         Args:
             after: forward-scan only -- start just past this cursor.
@@ -382,7 +378,7 @@ class LogIndexedDictViewBase(
     # -- Membership & keys -------------------------------------------------
 
     def __len__(self) -> int:
-        """Live count of ``<keys>/`` rows. O(n) over primitive rows, no stored length."""
+        """Live count of ``__keys__`` rows. O(n) over primitive rows, no stored length."""
         return sum(1 for _ in self._scan_log_keys())
 
     def __bool__(self) -> bool:
@@ -390,9 +386,11 @@ class LogIndexedDictViewBase(
         return self.next_key_after(None) is not None
 
     def __contains__(self, obj: str | int) -> bool:
-        """Check if key exists. A key the view cannot hold is not in it."""
-        return is_view_key(obj) and self._data_container().exists_child(
-            obj, strict=True, owner=self.container.site
+        """Check if key exists. A key the view cannot hold, or an Item name, is not in it."""
+        return (
+            is_view_key(obj)
+            and obj not in _ITEMS
+            and self.container.exists_child(obj, strict=True, owner=self.container.site)
         )
 
     def __iter__(self) -> Generator[str | int, None, None]:
@@ -419,12 +417,12 @@ class LogIndexedDictViewBase(
         Args:
             after: An item id held by the view. KeyError if it holds no
                 data. Cost: about three gets to find its log slot; an id
-                whose reverse ``<log>/`` row is missing or stale (data
+                whose reverse ``__log__`` row is missing or stale (data
                 logged before that index, or by a writer that skips it)
-                falls back to a ``<keys>/`` scan, O(n).
+                falls back to a ``__keys__`` scan, O(n).
             limit: Cap on the number of keys yielded.
 
-        Cost: O(limit) rows from one seek into ``<keys>/``.
+        Cost: O(limit) rows from one seek into ``__keys__``.
         """
         if after is None and limit is None:
             return ReversibleKeysView(self)
@@ -440,7 +438,7 @@ class LogIndexedDictViewBase(
 
         From the newest when ``before`` is None. ``before`` is an item id,
         KeyError if it holds no data, resolved as in ``keys(after=)`` (the
-        same O(n) fallback for a missing or stale ``<log>/`` row). Cost:
+        same O(n) fallback for a missing or stale ``__log__`` row). Cost:
         O(limit) rows from one reverse seek, so a tail-N read stays cheap on
         any size of log.
         """
@@ -512,7 +510,7 @@ class LogIndexedDictViewBase(
     # -- Mutations ---------------------------------------------------------
 
     def __setitem__(self, address: str | int, value: object) -> None:
-        """Set value under ``<data>/``. A new key is logged via ``_on_child_created``."""
+        """Set the Entry at ``site/<address>``. A new key is logged via ``_on_child_created``."""
         self._set_child_value(address, value)
 
     def set_primitive(self, address: str | int, value: object) -> None:
@@ -528,14 +526,13 @@ class LogIndexedDictViewBase(
 
     def __delitem__(self, address: str | int) -> None:
         # No ensure_created here: deletes must not materialize the view as
-        # a side effect. If the underlying <data>/ container doesn't
-        # exist yet, exists_child returns False against raw storage and we
-        # raise KeyNotFoundError -- a KeyError, matching Python dict
-        # semantics.
-        dc = self._data_container()
-        if not is_view_key(address) or not dc.exists_child(address):
+        # a side effect. If the view doesn't exist yet, exists_child returns
+        # False against raw storage and we raise KeyNotFoundError -- a
+        # KeyError, matching Python dict semantics. An Item name is no key.
+        container = self.container
+        if not is_view_key(address) or address in _ITEMS or not container.exists_child(address):
             raise KeyNotFoundError(address)
-        dc.delete_child(address)
+        container.delete_child(address)
         # Drop the log entry: found in two gets (a scan only for data
         # logged before the reverse index), then two point deletes.
         log_key = self._find_log_key(address)
@@ -547,7 +544,12 @@ class LogIndexedDictViewBase(
         if not self.container.exists():
             return  # clear of nothing is not a write: the view stays absent
         self.ensure_created()
-        self._data_container().clear_children(validate=False)
+        # One raw scan of the site deletes every Entry, bypass writes
+        # included; the Items are skipped by name (one lookup per child).
+        container = self.container
+        for key in container.iter_child_keys(validate=False):
+            if key not in _ITEMS:
+                container.delete_child(key)
         self._keys_container().clear_children(validate=False)
         self._log_container().clear_children(validate=False)
 
@@ -559,8 +561,8 @@ class LogIndexedDictViewBase(
     ) -> None:
         """Peer of ``__setitem__`` with an explicit child view class.
 
-        Same shape as ``__setitem__`` -- write into ``<data>/<address>``
-        and log the key into ``<keys>/`` if new -- but takes ``view_class``
+        Same shape as ``__setitem__`` -- write the Entry at ``site/<address>``
+        and log the key into ``__keys__`` if new -- but takes ``view_class``
         explicitly instead of dispatching by Python value type. Used by Refs
         that carry ``view_type=view_class`` in their slot payload and know
         the child layout up front.
@@ -577,7 +579,7 @@ class LogIndexedDictViewBase(
 
         Convenience for callers that treat the view as an append-only log
         without a natural key. The generated log key is used as both the
-        actual dict key and the entry in ``<keys>/``; each writer picks
+        actual dict key and the entry in ``__keys__``; each writer picks
         an independently unique key so parallel appends never touch the
         same rocksdb row. Returns the generated key.
         """
@@ -605,13 +607,12 @@ class LogIndexedDictViewBase(
     # -- Internal read helpers ---------------------------------------------
 
     def _read_child_from_data(self, address: str | int) -> tuple[object, bool]:
-        if not is_view_key(address):
+        if not is_view_key(address) or address in _ITEMS:
             raise KeyNotFoundError(address)
-        dc = self._data_container()
-        child_site = (*dc.site, address)
+        child_site = (*self.container.site, address)
         from virtuals.container import node_ops
 
-        node_info = node_ops.get_node_info(child_site, dc.ctx)
+        node_info = node_ops.get_node_info(child_site, self.container.ctx)
         if not node_info.exists or node_info.node_type == NodeType.NOT_FOUND:
             raise KeyNotFoundError(address)
         return node_info, node_info.node_type == NodeType.CONTAINER
@@ -619,9 +620,8 @@ class LogIndexedDictViewBase(
     def _extract_data_child(self, address: str | int, node_info: object) -> object:
         from virtuals.collections import Convertible
 
-        dc = self._data_container()
-        child_site = (*dc.site, address)
-        child_container = Container(ctx=dc.ctx, site=child_site)
+        child_site = (*self.container.site, address)
+        child_container = Container(ctx=self.container.ctx, site=child_site)
         if node_info.structure is None:  # type: ignore[union-attr]
             raise ValueError(f"Child container '{address}' has no structure ID")
         view_class = self.registry.get_view_for_structure(node_info.structure)  # type: ignore[union-attr]
@@ -631,9 +631,8 @@ class LogIndexedDictViewBase(
         return child_view.extract()
 
     def _view_data_child(self, address: str | int, node_info: object) -> object:
-        dc = self._data_container()
-        child_site = (*dc.site, address)
-        child_container = Container(ctx=dc.ctx, site=child_site)
+        child_site = (*self.container.site, address)
+        child_container = Container(ctx=self.container.ctx, site=child_site)
         if node_info.structure is None:  # type: ignore[union-attr]
             raise ValueError(f"Child container '{address}' has no structure ID")
         view_class = self.registry.get_view_for_structure(node_info.structure)  # type: ignore[union-attr]
@@ -661,16 +660,16 @@ class EagerLogIndexedDictView(LogIndexedDictViewBase):
     def values(self) -> ValuesView[object]:
         """Get all values as a collection view.
 
-        Iterates in `<keys>/`-log order (insertion order), reading each
-        value from `<data>/` per key.
+        Iterates in `__keys__`-log order (insertion order), reading each
+        Entry per key.
         """
         return _EagerLogIndexedValuesView(self)
 
     def items(self) -> ItemsView[str | int, object]:
         """Get all items as a set-like view.
 
-        Iterates in `<keys>/`-log order (insertion order), reading each
-        value from `<data>/` per key.
+        Iterates in `__keys__`-log order (insertion order), reading each
+        Entry per key.
         """
         return _EagerLogIndexedItemsView(self)
 

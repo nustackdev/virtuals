@@ -61,6 +61,7 @@ def test_flat_list_watches_fire():
             child_1=lambda v: v.on_child_change(1),
             children=lambda v: v.on_children_change(),
             desc=lambda v: v.on_descendants_change(0),
+            length=lambda v: v.on_len_change(),
         )
 
         hits = h.run(lambda v: v.__setitem__(1, "B"))
@@ -68,10 +69,15 @@ def test_flat_list_watches_fire():
         assert len(hits["child_1"]) == 1
         assert len(hits["children"]) == 1
         assert hits["desc"] == []
+        assert hits["length"] == []
 
         hits = h.run(lambda v: v.append("c"))
         assert hits["child_1"] == []
-        assert len(hits["children"]) == 1
+        # The new row only: the length Item is not an Entry.
+        assert {key[-1] for key in hits["children"]} == {2}
+        assert {key[-1] for key in hits["length"]} == {"__len__"}
+        # on_change covers Entries and Items.
+        assert {key[-1] for key in hits["change"]} == {2, "__len__"}
 
 
 def test_flat_list_watch_names_an_index_not_written_yet():

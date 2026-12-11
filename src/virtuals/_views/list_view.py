@@ -33,6 +33,7 @@ from virtuals.view import (
     ObservableBase,
     UnsafePrimitiveOpsBase,
     ViewBase,
+    item_change,
 )
 
 from ._index import require_int_index
@@ -142,9 +143,11 @@ class ListViewBase(
         """
         if address < 0:
             address = self.normalize_address(address)
-        return SubscriptionOptions(
-            filter=PrefixFilter(prefix=(*self.container.logical_site, address))
-        )
+        return SubscriptionOptions(filter=PrefixFilter(prefix=(*self.container.site, address)))
+
+    def on_len_change(self) -> SubscriptionOptions:
+        """Fires when the length changes (the ``__len__`` Item)."""
+        return item_change(self.container, self.LEN_ITEM)
 
     # =========================================================================
     # MUTATIONS (same for both facets)
@@ -347,8 +350,13 @@ class EagerListView(ListViewBase):
             raise IndexNotFoundError("list index out of bounds") from e
 
     def __iter__(self) -> Generator[Value, None, None]:
-        """Iterate over items — yields extracted Python values."""
+        """Iterate over items — yields extracted Python values.
+
+        The ``__len__`` Item sorts after every int index and ends the scan.
+        """
         for k, v in self.container.iter_children(strict=True):
+            if k in self.ITEMS:
+                return
             if v.node_type == NodeType.PRIMITIVE:
                 yield v.primitive_value
             elif v.node_type == NodeType.CONTAINER:
@@ -403,8 +411,13 @@ class LazyListView(ListViewBase):
             raise IndexNotFoundError("list index out of bounds") from e
 
     def __iter__(self) -> Generator[object, None, None]:
-        """Iterate — yields Views for containers, values for primitives."""
+        """Iterate — yields Views for containers, values for primitives.
+
+        The ``__len__`` Item sorts after every int index and ends the scan.
+        """
         for k, v in self.container.iter_children(strict=True):
+            if k in self.ITEMS:
+                return
             if v.node_type == NodeType.PRIMITIVE:
                 yield v.primitive_value
             elif v.node_type == NodeType.CONTAINER:

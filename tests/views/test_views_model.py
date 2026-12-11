@@ -9,9 +9,10 @@ reverted), and after each end a fresh snapshot is checked against the
 committed models. After every op every view is checked: ``len``, forward and
 reverse iteration order, ``keys``, ``items``, ``in`` and ``get`` for every id
 in the alphabet, and every raw storage row under the view (child rows and
-compound children, the log view's ``__keys__`` and ``__log__`` rows, the
-fractional view's ``__order__`` and ``__pos__`` rows, the ``__len__``
-metadata of list and set).
+compound children, the log view's ``__keys__`` and ``__log__`` Items, the
+fractional view's ``__order__`` and ``__pos__`` Items, the ``__len__`` Item
+of list and set). Entries sit one step under each view's site, beside its
+Items.
 
 Pinned write rules are modelled: a kind change on set raises
 ``ContainerTypeError`` and changes nothing, ``update`` applies keys in order
@@ -49,14 +50,11 @@ from virtuals._views import (
     SetView,
 )
 from virtuals._views.fractional_index import validate_order_key
-from virtuals._views.fractional_indexed_dict_view import _DATA, _ORDER, _POS
-from virtuals._views.log_indexed_dict_view import _KEYS as _LOG_KEYS
-from virtuals._views.log_indexed_dict_view import _LOG as _LOG_LOG
 from virtuals.container import ContainerTypeError
 from virtuals.navigator import Navigator
 from virtuals.tkv.filter import PrefixFilter
 from virtuals.tkv.storage import StorageScanOptions
-from virtuals.types import is_empty
+from virtuals.types import EMPTY, is_empty
 
 
 # ---------------------------------------------------------------------------- tiers
@@ -333,15 +331,17 @@ class ViewsMachine(RuleBasedStateMachine):
                 assert v.get(k) is None, (k, v.get(k))  # get of an absent key is None, as on a dict
                 expect(KeyError, lambda k=k: v[k], "getitem of an absent key")
         rows = rows_under(ctx, ("/", "l"))
-        keys_rows = {k[3]: val for k, val in rows.items() if len(k) == 4 and k[2] == _LOG_KEYS}
-        log_rows = {k[3]: val for k, val in rows.items() if len(k) == 4 and k[2] == _LOG_LOG}
-        data = {k: val for k, val in rows.items() if len(k) >= 4 and k[2] == _DATA}
+        keys_rows = {k[3]: val for k, val in rows.items() if len(k) == 4 and k[2] == "__keys__"}
+        log_rows = {k[3]: val for k, val in rows.items() if len(k) == 4 and k[2] == "__log__"}
+        data = {
+            k: val for k, val in rows.items() if len(k) >= 3 and k[2] not in ("__keys__", "__log__")
+        }
         assert len(keys_rows) == len(model), (keys_rows, model)
         assert [keys_rows[lk] for lk in sorted(keys_rows)] == list(model), (keys_rows, list(model))
         assert set(log_rows) == set(model), (set(log_rows), set(model))
         for k, lk in log_rows.items():
             assert keys_rows.get(lk) == k, (k, lk, keys_rows.get(lk))
-        assert child_keys(data, ("/", "l", _DATA)) == expect_children(model)
+        assert child_keys(data, ("/", "l")) == expect_children(model)
 
     def check_frac(self, ctx, v, model: list) -> None:
         ids = [i for i, _ in model]
@@ -376,12 +376,16 @@ class ViewsMachine(RuleBasedStateMachine):
         for o in okeys:
             validate_order_key(o)
         rows = rows_under(ctx, ("/", "f"))
-        order_rows = {k[3]: val for k, val in rows.items() if len(k) == 4 and k[2] == _ORDER}
-        pos_rows = {k[3]: val for k, val in rows.items() if len(k) == 4 and k[2] == _POS}
-        data = {k: val for k, val in rows.items() if len(k) >= 4 and k[2] == _DATA}
+        order_rows = {k[3]: val for k, val in rows.items() if len(k) == 4 and k[2] == "__order__"}
+        pos_rows = {k[3]: val for k, val in rows.items() if len(k) == 4 and k[2] == "__pos__"}
+        data = {
+            k: val
+            for k, val in rows.items()
+            if len(k) >= 3 and k[2] not in ("__order__", "__pos__", "__end__")
+        }
         assert order_rows == dict(pos), (order_rows, pos)
         assert pos_rows == {i: o for o, i in pos}, (pos_rows, pos)
-        assert child_keys(data, ("/", "f", _DATA)) == expect_children(vals)
+        assert child_keys(data, ("/", "f")) == expect_children(vals)
 
     def check_list(self, ctx, v, model: list) -> None:
         assert len(v) == len(model), (len(v), model)
@@ -393,9 +397,9 @@ class ViewsMachine(RuleBasedStateMachine):
             assert (x in v) == (x in model), x
         rows = rows_under(ctx, ("/", "ls"))
         rows.pop(("/", "ls"), None)
+        meta = rows.pop(("/", "ls", "__len__"), EMPTY)
         exp = {i: (set(x) if isinstance(x, dict) else set()) for i, x in enumerate(model)}
         assert child_keys(rows, ("/", "ls")) == exp, (child_keys(rows, ("/", "ls")), exp)
-        meta = ctx.get(("/m", "ls", "__len__"))
         if is_empty(meta):
             assert len(model) == 0, "len meta absent with items"
         else:
@@ -415,9 +419,9 @@ class ViewsMachine(RuleBasedStateMachine):
         assert extracted == set(got), (extracted, got)
         rows = rows_under(ctx, ("/", "s"))
         rows.pop(("/", "s"), None)
+        meta = rows.pop(("/", "s", "__len__"), EMPTY)
         assert len(rows) == len(model), (rows, model)
         assert {member(x) for x in rows.values()} == model
-        meta = ctx.get(("/m", "s", "__len__"))
         if is_empty(meta):
             assert len(model) == 0, "len meta absent with items"
         else:

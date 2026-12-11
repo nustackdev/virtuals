@@ -5,7 +5,7 @@ bytes, None).  No nested containers, no child navigation. Observable like
 ``ListView``: the whole list, one index, the indexes, a pattern.
 Each element is a single ``put_child_primitive`` / ``get_child_primitive`` call.
 
-Append is O(1) (one primitive write + one metadata write for length).
+Append is O(1) (one primitive write + one write of the ``__len__`` Item).
 Iteration is a prefix scan over flat primitives only.
 """
 
@@ -27,6 +27,7 @@ from virtuals.view import (
     ObservableBase,
     UnsafePrimitiveOpsBase,
     ViewBase,
+    item_change,
 )
 
 from ._index import require_int_index
@@ -55,7 +56,7 @@ class FlatListView(
     """Primitives-only list with O(1) append and length tracking.
 
     Stores only primitive values using integer keys (0, 1, 2, ...).
-    Includes ``__len__`` via metadata.  No nested containers.
+    Length in the ``__len__`` Item.  No nested containers.
 
     Use when:
     - Elements are always primitives (str, int, etc.)
@@ -108,9 +109,11 @@ class FlatListView(
         """
         if address < 0:
             address = self.normalize_address(address)
-        return SubscriptionOptions(
-            filter=PrefixFilter(prefix=(*self.container.logical_site, address))
-        )
+        return SubscriptionOptions(filter=PrefixFilter(prefix=(*self.container.site, address)))
+
+    def on_len_change(self) -> SubscriptionOptions:
+        """Fires when the length changes (the ``__len__`` Item)."""
+        return item_change(self.container, self.LEN_ITEM)
 
     # -- Read ---------------------------------------------------------------
 
@@ -128,14 +131,20 @@ class FlatListView(
         return value
 
     def __iter__(self) -> Generator[Value, None, None]:
-        """Iterate over values via prefix scan (flat primitives only)."""
-        for _k, v in self.container.iter_children(validate=False, strict=True):
+        """Iterate over values via prefix scan (flat primitives only).
+
+        The ``__len__`` Item sorts after every int index and ends the scan.
+        """
+        items = self.ITEMS
+        for k, v in self.container.iter_children(validate=False, strict=True):
+            if k in items:
+                return
             yield cast("Value", v.primitive_value)
 
     # -- Write --------------------------------------------------------------
 
     def append(self, value: Value) -> None:
-        """Append a primitive value.  O(1): one primitive write + one metadata write."""
+        """Append a primitive value.  O(1): one primitive write + one ``__len__`` write."""
         self._reject_empty_in(value)
         self.ensure_created()
         index = self._len()
@@ -235,8 +244,11 @@ class FlatListView(
         return list(self)
 
     def __reversed__(self) -> Generator[Value, None, None]:
-        """Values last first: one reverse scan."""
-        for _k, v in self.container.iter_children(validate=False, strict=True, reverse=True):
+        """Values last first: one reverse scan. The ``__len__`` Item, read first, is skipped."""
+        items = self.ITEMS
+        for k, v in self.container.iter_children(validate=False, strict=True, reverse=True):
+            if k in items:
+                continue
             yield cast("Value", v.primitive_value)
 
     def _plain_values(self) -> list[Value]:

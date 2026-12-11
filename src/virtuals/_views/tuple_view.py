@@ -155,7 +155,7 @@ class TupleView(
             self._set_child_value(count, item)
             count += 1
 
-        # Set final length metadata
+        # Set final length
         self._set_length(count)
 
 

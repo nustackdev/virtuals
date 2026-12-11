@@ -25,7 +25,6 @@ from virtuals._views import (
 )
 from virtuals.container import ContainerNotFoundError, ContainerStructure
 from virtuals.loc.path_nav import navigate_and_ensure, navigate_view
-from virtuals.tkv.observer import data_layer
 
 
 DICT_LIKE = (EagerDictView, EagerIndexedDictView, EagerLogIndexedDictView)
@@ -179,10 +178,10 @@ def test_ensure_child_creates_once(root_view, parent_type):
     assert len(root_view) == 1
 
 
-def test_ensure_child_lands_under_indexed_data(root_view):
+def test_ensure_child_lands_one_step_under_indexed_dict(root_view):
     idx = root_view.open_child("idx", EagerIndexedDictView)
     child = idx.ensure_child("a", EagerDictView)
-    assert child.container.site == (*idx.container.site, data_layer("data"), "a")
+    assert child.container.site == (*idx.container.site, "a")
 
 
 def test_ensure_child_runs_child_internal_layout(root_view):
@@ -297,34 +296,13 @@ def test_root_at_missing_storage_parent_raises(nav, tx):
 # ============================================================================
 
 
-def test_dict_len_is_live_and_ignores_stale_counter(root_view):
-    """A ``__len__`` left by an older version is ignored, and rebuild drops it."""
-    _write_nested(root_view, EagerDictView, ("r1", "r2", "r3"))
-    rows = root_view.open_child("rows", EagerDictView)
-    rows.container.put_metadata("__len__", 0)
-    rows.open_child("r1", EagerDictView).container.put_metadata("__len__", 7)
-
-    assert len(root_view) == 1
-    assert len(rows) == 3
-    assert len(rows.open_child("r1", EagerDictView)) == 1
-    assert "__len__" not in rows.keys()
-
-    root_view.rebuild_bookkeeping()
-
-    assert not rows.container.exists_metadata("__len__")
-    assert not rows.open_child("r1", EagerDictView).container.exists_metadata("__len__")
-    assert len(rows) == 3
-
-
 @pytest.mark.parametrize("view_type", (EagerDictView, LazyDictView, FlatDictView, LightDictView))
 def test_dict_truthiness_follows_children(root_view, view_type):
-    """``bool(d)`` is live like ``len(d)``, and ignores a stale counter."""
+    """``bool(d)`` is live like ``len(d)``."""
     d = root_view.open_child("d", view_type)
     with pytest.raises(ContainerNotFoundError):
         bool(d)  # never written: truthiness needs the container
     d.ensure_created()
-    assert not d
-    d.container.put_metadata("__len__", 99)
     assert not d
     d["a"] = 1
     assert d

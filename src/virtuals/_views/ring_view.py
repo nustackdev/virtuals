@@ -13,7 +13,8 @@ Layout under the view's container::
     site/
     ├── 0: entry        # oldest kept (sequence numbers only grow)
     ├── 1: entry
-    └── ...
+    ├── ...
+    └── __next__: int   # Item: where numbering goes on in an emptied ring
 
 Every entry is one primitive row keyed by its sequence number, an int
 that only grows: a compound entry (``[ts, stream, text]``) is stored whole,
@@ -37,7 +38,7 @@ get). No stored length, no key shared with any other container.
 Numbering. Sequence numbers are storage keys, never handed out.
 ``clear`` and ``store`` keep the numbering going, so a key is never
 reused: emptying a ring that held entries writes the next sequence number
-to the ring's ``__next__`` metadata, and the next append to the empty ring
+to the ring's ``__next__`` Item, and the next append to the empty ring
 starts there. Numbering restarts at 0 only for a ring that is deleted and
 written again.
 
@@ -57,10 +58,8 @@ from typing import TYPE_CHECKING, ClassVar, cast
 
 from virtuals.collections import SequenceBase
 from virtuals.container import ContainerProtocol, ContainerStructure
-from virtuals.tkv.filter import WildcardFilter
-from virtuals.tkv.observer import SubscriptionOptions
 from virtuals.types import EMPTY, is_empty
-from virtuals.view import IndexNotFoundError, ObservableBase, ViewBase
+from virtuals.view import IndexNotFoundError, ObservableBase, ViewBase, entries_change
 
 from ._index import require_int_index
 
@@ -68,6 +67,7 @@ from ._index import require_int_index
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterable
 
+    from virtuals.tkv.observer import SubscriptionOptions
     from virtuals.types import Value
 
 
@@ -75,7 +75,12 @@ __all__ = ["RingView"]
 
 
 _NEXT = "__next__"
-"""Metadata key: the sequence number the next append to an emptied ring takes."""
+"""Item: the sequence number the next append to an emptied ring takes.
+
+A str child beside the int sequence numbers. The codec sorts every int
+before every str, so it is the last child: a forward scan meets it after
+the entries, a reverse scan first. Scans skip it by name."""
+_ITEMS = frozenset({_NEXT})
 
 
 class RingView(ObservableBase, ViewBase, SequenceBase[object]):
@@ -97,6 +102,7 @@ class RingView(ObservableBase, ViewBase, SequenceBase[object]):
     )
     CAPACITY: ClassVar[int | None] = None
     """Most entries kept. None: the ring reads but refuses writes."""
+    ITEMS: ClassVar[frozenset[str]] = _ITEMS
 
     @classmethod
     def of(cls, capacity: int) -> type[RingView]:
@@ -108,17 +114,35 @@ class RingView(ObservableBase, ViewBase, SequenceBase[object]):
     # -- Sequence numbers ---------------------------------------------------
 
     def _edge_seq(self, *, newest: bool) -> int | None:
-        """Sequence number of the oldest or newest entry, None when empty. One seek."""
-        for seq in self.container.iter_child_keys(strict=True, reverse=newest, limit=1):
+        """Sequence number of the oldest or newest entry, None when empty. One seek.
+
+        The ``__next__`` Item sorts after every entry, so the newest edge
+        reads one row more (the Item, then the newest entry) and the oldest
+        edge meets the Item only when there is no entry.
+        """
+        limit = 1 + len(_ITEMS) if newest else 1
+        for seq in self.container.iter_child_keys(strict=True, reverse=newest, limit=limit):
+            if seq in _ITEMS:
+                continue
             return cast("int", seq)
         return None
 
     def _rows(
         self, *, after: int | None = None, limit: int | None = None, reverse: bool = False
     ) -> Generator[tuple[int, Value], None, None]:
-        """``(seq, entry)`` rows in order, strictly past ``after``. One scan."""
+        """``(seq, entry)`` rows in order, strictly past ``after``. One scan.
+
+        The ``__next__`` Item (last in key order) is skipped: a forward scan
+        stops at it, a reverse scan reads one row more to pass it.
+        """
+        if reverse and limit is not None:
+            limit += len(_ITEMS)
         rows = self.container.iter_children(strict=True, reverse=reverse, cursor=after, limit=limit)
         for seq, info in rows:
+            if seq in _ITEMS:
+                if reverse:
+                    continue
+                return
             yield cast("int", seq), cast("Value", info.primitive_value)
 
     # -- Read ---------------------------------------------------------------
@@ -215,8 +239,8 @@ class RingView(ObservableBase, ViewBase, SequenceBase[object]):
         newest = self._edge_seq(newest=True)
         if newest is None:
             return  # already empty: its mark, if any, still holds
-        self.container.put_metadata(_NEXT, newest + 1)
-        self.container.clear_children(validate=False)
+        self._trim(newest)
+        self.container.put_child_primitive(_NEXT, newest + 1, validate=False, validate_parent=False)
 
     def _checked(self, entries: Iterable[Value]) -> list[Value]:
         """``entries`` as a list, refused whole if one is EMPTY. TypeError first on a read-only ring."""
@@ -246,15 +270,19 @@ class RingView(ObservableBase, ViewBase, SequenceBase[object]):
 
     def _next_on_empty(self) -> int:
         """The sequence number an empty ring's next append takes: its mark, or 0. One get."""
-        return cast("int", self.container.get_metadata(_NEXT, 0))
+        mark = self.container.get_child_primitive_unsafe(_NEXT)
+        return 0 if is_empty(mark) else cast("int", mark)
 
     def _trim(self, through: int) -> None:
-        """Delete every row with a sequence number up to ``through``. Reads to the first kept."""
+        """Delete every row with a sequence number up to ``through``. Reads to the first kept.
+
+        Stops at the ``__next__`` Item too, which sorts after every entry.
+        """
         if through < 0:
             return
         dropped = []
         for seq in self.container.iter_child_keys(strict=False):
-            if cast("int", seq) > through:
+            if seq in _ITEMS or cast("int", seq) > through:
                 break
             dropped.append(seq)
         for seq in dropped:
@@ -269,8 +297,8 @@ class RingView(ObservableBase, ViewBase, SequenceBase[object]):
     # -- Observability ------------------------------------------------------
 
     def on_children_change(self) -> SubscriptionOptions:
-        """An entry appended or dropped (one row each)."""
-        return SubscriptionOptions(WildcardFilter(pattern=(*self.container.logical_site, "*")))
+        """An entry appended or dropped (one row each). ``__next__`` excluded."""
+        return entries_change(self.container, self.ITEMS)
 
 
 @cache

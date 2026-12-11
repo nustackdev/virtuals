@@ -3,12 +3,12 @@
 Layout under the view's container::
 
     site/
-    ├── __len__ (metadata)
     ├── <kh57(int_key_1)>: value
     ├── <kh57(int_key_2)>: value
-    └── ...
+    ├── ...
+    └── __len__: int     # Item: stored length, a str key after every int
 
-Items live directly as int-keyed children where the child key is
+Entries live directly as int-keyed children where the child key is
 ``kh57(int_key)``. Storage sorts them by kh57 output: sparsest level
 first, then denser levels; within a level, original int order is
 preserved. This lays items out so ``kh57.sample`` can walk a query
@@ -62,6 +62,7 @@ from virtuals.view import (
     PrimitiveOpsBase,
     UnsafePrimitiveOpsBase,
     ViewBase,
+    item_change,
 )
 
 
@@ -71,6 +72,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping as PyMapping
 
     from virtuals.container.types import NodeInfo
+    from virtuals.tkv.observer import SubscriptionOptions
 
 
 __all__ = [
@@ -180,7 +182,7 @@ class Kh57ViewBase(
 
     Items are stored under int child segments equal to ``kh57(int_key)``,
     so storage order matches kh57's level-first layout. Length tracked
-    via metadata. Shared by eager and lazy facets.
+    in the ``__len__`` Item. Shared by eager and lazy facets.
 
     Example::
 
@@ -196,10 +198,14 @@ class Kh57ViewBase(
     STRUCTURE: ClassVar[ContainerStructure] = ContainerStructure(16)
     PROTOCOL: ClassVar[ContainerProtocol] = ContainerProtocol.MAPPING | ContainerProtocol.MUTABLE
 
+    def on_len_change(self) -> SubscriptionOptions:
+        """Fires when the length changes (the ``__len__`` Item)."""
+        return item_change(self.container, self.LEN_ITEM)
+
     @classmethod
     def is_address_static(cls, address: object) -> bool:
-        """Non-negative ints pass through; nothing else is a valid view key."""
-        return isinstance(address, int) and address >= 0
+        """Never: an int key is stored under its kh57 code, not as itself."""
+        return False
 
     def normalize_address(self, address: int) -> int:
         """Encode an original int key to its kh57 child segment (the write path).

@@ -1,11 +1,10 @@
-"""``child_site`` gives the stored site of the child at an address, data layer included.
+"""``child_site`` gives the stored site of the child at an address: one step under the view.
 
-A plain dict keeps children right under its own site. The composite views
-(indexed, log indexed, fractional indexed) keep them under a marked data
-layer, so the stored site carries that segment and ``logical_key`` of it is
-the path a reader sees. The address is normalized as reads and writes
-normalize it (a negative index, a kh57 key). The site must be where the
-child is really stored.
+Every view translates an address to exactly one segment directly under its
+own site. Dicts and the indexed dicts (indexed, log indexed, fractional
+indexed) use the address as it is; the others normalize it as reads and
+writes do (a negative index, a kh57 key). The site must be where the child
+is really stored.
 """
 
 from __future__ import annotations
@@ -24,33 +23,19 @@ from virtuals._views import (
     TupleView,
 )
 from virtuals.container import Container
-from virtuals.tkv.observer import data_layer, logical_key
 
 
-DATA_VIEWS = [
+INDEXED_VIEWS = [
     EagerIndexedDictView,
     EagerLogIndexedDictView,
     EagerFractionalIndexedDictView,
 ]
-ALL_VIEWS = [EagerDictView, *DATA_VIEWS]
+ALL_VIEWS = [EagerDictView, *INDEXED_VIEWS]
 
 
 @pytest.mark.parametrize("view_cls", ALL_VIEWS, ids=lambda c: c.__name__)
-def test_logical_of_child_site_is_logical_path(root_view, view_cls):
+def test_child_site_is_one_step_under_the_view(root_view, view_cls):
     rows = root_view.ensure_child("rows", view_cls)
-    rows["k"] = "v"
-    site = rows.child_site("k")
-    assert logical_key(site) == (*rows.container.site, "k")
-
-
-@pytest.mark.parametrize("view_cls", DATA_VIEWS, ids=lambda c: c.__name__)
-def test_child_site_holds_data_layer(root_view, view_cls):
-    rows = root_view.ensure_child("rows", view_cls)
-    assert rows.child_site("k") == (*rows.container.site, data_layer("data"), "k")
-
-
-def test_plain_dict_child_site_has_no_data_layer(root_view):
-    rows = root_view.ensure_child("rows", EagerDictView)
     assert rows.child_site("k") == (*rows.container.site, "k")
 
 
@@ -63,26 +48,18 @@ def test_child_site_is_where_child_is_stored(root_view, view_cls):
     assert rows.open_child("k", EagerDictView).container.site == rows.child_site("k")
 
 
-@pytest.mark.parametrize("view_cls", DATA_VIEWS, ids=lambda c: c.__name__)
-def test_nested_child_site_keeps_every_data_layer(root_view, view_cls):
+@pytest.mark.parametrize("view_cls", INDEXED_VIEWS, ids=lambda c: c.__name__)
+def test_nested_child_site_is_one_step_per_level(root_view, view_cls):
     outer = root_view.ensure_child("outer", view_cls)
     inner = outer.ensure_child("p", view_cls)
     inner["c"] = "v"
-    site = inner.child_site("c")
-    assert site == (
-        *outer.container.site,
-        data_layer("data"),
-        "p",
-        data_layer("data"),
-        "c",
-    )
-    assert logical_key(site) == (*root_view.container.site, "outer", "p", "c")
+    assert inner.child_site("c") == (*root_view.container.site, "outer", "p", "c")
 
 
 def test_child_site_needs_no_child(root_view):
     rows = root_view.ensure_child("rows", EagerIndexedDictView)
     assert "missing" not in rows
-    assert logical_key(rows.child_site("missing")) == (*rows.container.site, "missing")
+    assert rows.child_site("missing") == (*rows.container.site, "missing")
 
 
 @pytest.mark.parametrize("view_cls", ALL_VIEWS, ids=lambda c: c.__name__)

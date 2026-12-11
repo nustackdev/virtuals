@@ -22,7 +22,6 @@ from virtuals.container import (
     node_ops,
     reject_empty_value,
 )
-from virtuals.tkv.observer import is_reserved_key
 
 from .exceptions import ViewRegistryError
 
@@ -52,28 +51,9 @@ def is_view_key(address: object) -> bool:
     key of a type it was never given: ``[]`` raises KeyError, ``get``
     returns its default, ``in`` is False. Writes reject such a key with
     TypeError (``_reject_empty``). The int range is a storage limit, checked
-    by the key codec, not here. A str that starts with a reserved sign
-    (U+E001 data layer, U+E002 bookkeeping) names a view's own layer, so no
-    user key can pass for one (see ``virtuals.tkv.observer.logical``).
+    by the key codec, not here.
     """
-    return isinstance(address, _KEY_TYPES) and not is_reserved_key(address)
-
-
-def _reject_reserved_keys(value: object) -> None:
-    """Raise TypeError if a mapping key anywhere in ``value`` is reserved.
-
-    Nested mapping keys become key segments when stored, so they get the
-    same guard as a top-level key (set members are stored under a hash and
-    need none). O(value size).
-    """
-    if isinstance(value, Mapping):
-        for key, item in value.items():
-            if is_reserved_key(key):
-                raise TypeError(f"view key {key!r} starts with a reserved sign (U+E001, U+E002)")
-            _reject_reserved_keys(item)
-    elif isinstance(value, list | tuple):
-        for item in value:
-            _reject_reserved_keys(item)
+    return isinstance(address, _KEY_TYPES)
 
 
 @attrs.frozen(eq=False)
@@ -112,6 +92,12 @@ class ViewBase(ABC):
 
     STRUCTURE: ClassVar[ContainerStructure]
     PROTOCOL: ClassVar[ContainerProtocol] = ContainerProtocol.NONE
+    ITEMS: ClassVar[frozenset[str]] = frozenset()
+    """Names of this view's Items: its own bookkeeping rows, children of its
+    site named ``__name__`` beside its Entries (a list's ``__len__``, an
+    indexed dict's ``__keys__``). Empty for views that keep none. Raw child
+    scans skip these names; views whose Entry addresses could equal one
+    refuse it on writes."""
     CONTAINER_CLS: ClassVar[type | None] = None
 
     @classmethod
@@ -177,8 +163,8 @@ class ViewBase(ABC):
         """View-specific layout setup, called at the end of ``ensure_created``.
 
         Default is a no-op. Views with an internal container layout
-        (``LogIndexedDictView``'s ``<keys>/`` + ``<data>/``, etc.) override
-        this to materialize their sub-containers with the correct structure.
+        (``LogIndexedDictView``'s ``__keys__`` and ``__log__`` Items, etc.)
+        override this to materialize their Items with the correct structure.
 
         Runs AFTER the view's own marker is stamped, so ``self.container``
         is guaranteed to exist. Idempotent.
@@ -189,8 +175,8 @@ class ViewBase(ABC):
 
         The single door for creating a child container. Idempotent: an
         existing compatible child is opened, a missing one is created at the
-        site this view's child layout puts it (``open_child``; e.g. under
-        ``<data>/`` for indexed dicts), its internal layout is set up, and
+        site this view translates the address to (``open_child``, one segment
+        under this view's site), its internal layout is set up, and
         ``_on_child_created`` lets this view record it. This view is created
         first if it is missing, recursively up the parent chain.
 
@@ -253,8 +239,7 @@ class ViewBase(ABC):
         raises TypeError here too, before anything is written.
         """
         self._reject_bad_key(address)
-        reject_empty_value((*self._children_container().site, address), value)
-        _reject_reserved_keys(value)
+        reject_empty_value((*self.container.site, address), value)
 
     def _reject_empty_at(self, address: site_.SiteSegment, value: object) -> object:
         """Raise ValueError if the child value is or contains EMPTY; return it, walkable.
@@ -270,18 +255,13 @@ class ViewBase(ABC):
             value, Mapping | list | tuple | set | frozenset | str | bytes | bytearray
         ):
             value = list(value)
-        reject_empty_value((*self._children_container().site, address), value)
-        _reject_reserved_keys(value)
+        reject_empty_value((*self.container.site, address), value)
         return value
 
     @staticmethod
     def _reject_bad_key(address: object) -> None:
         """Raise TypeError on a write under a key no view can hold (see ``is_view_key``)."""
         if not is_view_key(address):
-            if is_reserved_key(address):
-                raise TypeError(
-                    f"view key {address!r} starts with a reserved sign (U+E001, U+E002)"
-                )
             raise TypeError(f"view keys must be str or int, got {type(address).__name__}")
 
     def _reject_empty_in(self, value: object) -> object:
@@ -297,8 +277,7 @@ class ViewBase(ABC):
             value, Mapping | list | tuple | set | frozenset | str | bytes | bytearray
         ):
             value = list(value)
-        reject_empty_value(self._children_container().site, value)
-        _reject_reserved_keys(value)
+        reject_empty_value(self.container.site, value)
         return value
 
     def _put_child_primitive(self, address: site_.SiteSegment, value: object) -> None:
@@ -309,18 +288,18 @@ class ViewBase(ABC):
         ensured this view exists (``ensure_created``).
 
         Args:
-            address: Child address (storage segment under ``_children_container``)
+            address: Child address (its storage segment, one step under this view's site)
             value: Primitive value to store
 
         Raises:
             ContainerTypeError: If the child exists as a container
         """
-        children = self._children_container()
-        child_site = (*children.site, address)
-        info = node_ops.get_node_info(child_site, children.ctx)
+        container = self.container
+        child_site = (*container.site, address)
+        info = node_ops.get_node_info(child_site, container.ctx)
         if info.exists and info.node_type != NodeType.PRIMITIVE:
             raise ContainerTypeError(f"Site is not a primitive: {child_site}")
-        children.put_child_primitive(
+        container.put_child_primitive(
             address,
             value,  # type: ignore[arg-type]
             validate=False,
@@ -328,14 +307,6 @@ class ViewBase(ABC):
         )
         if not info.exists:
             self._on_child_created(address)
-
-    def _children_container(self) -> Container:
-        """Container this view's children live under.
-
-        Default is the view's own container. Views with an internal layout
-        override it (indexed dicts keep children under ``<data>/``).
-        """
-        return self.container
 
     # =========================================================================
     # BOOKKEEPING HOOKS
@@ -377,10 +348,17 @@ class ViewBase(ABC):
         self._rebuild_bookkeeping()
 
     def _iter_child_views(self) -> Generator[View, None, None]:
-        """Yield a view for every container child, typed by its stored structure."""
-        children = self._children_container()
+        """Yield a view for every container Entry, typed by its stored structure.
+
+        The view's own Items (``ITEMS``) are bookkeeping, rebuilt by its
+        ``_rebuild_bookkeeping``, and are skipped.
+        """
+        children = self.container
+        items = self.ITEMS
         for address, info in children.iter_children(validate=False):
             if info.node_type != NodeType.CONTAINER or info.structure is None:
+                continue
+            if address in items:
                 continue
             try:
                 view_class = self.registry.get_view_for_structure(info.structure)

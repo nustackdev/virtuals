@@ -2,21 +2,18 @@
 
 Layout under the view's container::
 
-    site/            # "<data>" / "<keys>": segments marked by a reserved
-                     # sign (U+E001 data layer, U+E002 bookkeeping), see
-                     # virtuals.tkv.observer.logical
-    ├── <keys>/      # FlatListView — ordered key index
+    site/
+    ├── __keys__/    # Item: FlatListView, ordered key index
     │   ├── 0: "alice"
     │   ├── 1: "bob"
     │   └── ...
-    └── <data>/      # actual dict children (same as EagerDictView)
-        ├── alice: {...}
-        └── bob: {...}
+    ├── alice: {...} # Entries, one step under the site (as in EagerDictView)
+    └── bob: {...}
 
-No /m tree.  Length = len(<keys>).  Data ops route to ``<data>/``,
-key ops route to ``<keys>/``.
+Length = len(__keys__). Entries sit directly at ``site/<key>``; the key
+index is the view's one Item, so the key ``"__keys__"`` is refused.
 
-Known cost: ``__delitem__`` rewrites the whole ``<keys>`` list, so a
+Known cost: ``__delitem__`` rewrites the whole ``__keys__`` list, so a
 delete is O(n) in the number of keys, and ``__len__`` reads the stored
 length of that list. Both go against the cost rules in
 ``docs/storage/contract.md`` (point deletes, no stored length). New
@@ -37,7 +34,6 @@ from typing import TYPE_CHECKING, ClassVar, cast
 
 from virtuals.collections import DictMethods, ReactiveMappingBase
 from virtuals.container import Container, ContainerProtocol, ContainerStructure, NodeType
-from virtuals.tkv.observer import data_layer, private_layer
 from virtuals.view import (
     ChildNavigationBase,
     ChildNestedGetBase,
@@ -46,6 +42,7 @@ from virtuals.view import (
     ChildPrimitiveSetBase,
     DescendantsObservableBase,
     Faceted,
+    ItemNamesGuardBase,
     KeyNotFoundError,
     LazyChildReadBase,
     ObservableBase,
@@ -53,6 +50,7 @@ from virtuals.view import (
     UnsafePrimitiveOpsBase,
     ViewBase,
     is_view_key,
+    item_change,
 )
 
 from ._keys_view import ReversibleKeysView
@@ -63,6 +61,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator
     from collections.abc import Mapping as PyMapping
 
+    from virtuals.tkv.observer import SubscriptionOptions
     from virtuals.types import Empty
 
 
@@ -72,8 +71,9 @@ __all__ = [
     "LazyIndexedDictView",
 ]
 
-_KEYS = private_layer("keys")  # marked: bookkeeping, watched by name only
-_DATA = data_layer("data")  # marked: holds the logical children
+_KEYS = "__keys__"
+"""Item: the ordered key index (a FlatListView)."""
+_ITEMS = frozenset({_KEYS})
 
 
 # =============================================================================
@@ -93,53 +93,47 @@ class IndexedDictViewBase(
     PrimitiveOpsBase,
     UnsafePrimitiveOpsBase,
     Faceted,
+    ItemNamesGuardBase,
     ViewBase,
     ReactiveMappingBase[str | int, object],
     DictMethods[str | int, object],
 ):
     """Dict view base with hierarchical internal layout for O(1) key access.
 
-    Stores data in ``<data>/`` child container and key index in ``<keys>/``
-    child container (FlatListView). Shared by eager and lazy facets.
+    Entries live directly under the view's site, the key index in the
+    ``__keys__`` Item (a FlatListView). Shared by eager and lazy facets.
 
     Example::
 
         >>> dct = nav.root(ctx)
         >>> dct.store({"a": 1, "b": 2, "c": 3})
-        >>> list(dct.keys())   # reads from <keys>/
+        >>> list(dct.keys())   # reads from __keys__/
         ['a', 'b', 'c']
     """
 
     STRUCTURE: ClassVar[ContainerStructure] = ContainerStructure(13)
     PROTOCOL: ClassVar[ContainerProtocol] = ContainerProtocol.MAPPING | ContainerProtocol.MUTABLE
+    ITEMS: ClassVar[frozenset[str]] = _ITEMS
+
+    def on_order_change(self) -> SubscriptionOptions:
+        """Fires when the order changes: the ``__keys__`` Item (a key added or removed)."""
+        return item_change(self.container, _KEYS)
 
     @classmethod
     def is_address_static(cls, address: object) -> bool:
-        # Must be False: data lives under <data>/ so navigate_view
-        # must go through open_child() to insert the <data> segment.
-        return False
+        """Keys pass through: an Entry is one segment under the site, as on a dict."""
+        return True
 
     def normalize_address(self, address: str | int) -> str | int:
         return address
 
-    # -- Internal containers -----------------------------------------------
-
-    def _data_container(self) -> Container:
-        """Container for actual dict data children."""
-        return Container(
-            ctx=self.container.ctx,
-            site=(*self.container.site, _DATA),
-        )
-
-    def _children_container(self) -> Container:
-        """Children live under ``<data>/``."""
-        return self._data_container()
+    # -- Items -------------------------------------------------------------
 
     def _keys_view(self) -> FlatListView:
-        """FlatListView over ``<keys>/`` child container.
+        """FlatListView over the ``__keys__`` Item.
 
-        Opened without a parent: ``<keys>/`` is internal layout owned by
-        ``_ensure_internal_layout``, not a child of this dict.
+        Opened without a parent: ``__keys__`` is internal layout owned by
+        ``_ensure_internal_layout``, not an Entry of this dict.
         """
         container = Container(
             ctx=self.container.ctx,
@@ -148,18 +142,11 @@ class IndexedDictViewBase(
         return FlatListView(container, self.registry)
 
     def _ensure_internal_layout(self) -> None:
-        """Materialize ``<data>/`` and ``<keys>/`` sub-containers.
+        """Materialize the ``__keys__`` Item, a FlatListView.
 
-        ``<data>/`` is a plain dict, ``<keys>/`` is a FlatListView.
         Called from ``ensure_created`` (via the base hook) after this view's
         own marker is stamped. Idempotent.
         """
-        self.container.create_child_container(
-            _DATA,
-            structure=ContainerStructure(1),
-            protocol=ContainerProtocol.MAPPING | ContainerProtocol.MUTABLE,
-            validate=False,
-        )
         self.container.create_child_container(
             _KEYS,
             structure=FlatListView.STRUCTURE,
@@ -170,23 +157,25 @@ class IndexedDictViewBase(
     # -- Membership & keys (same for both facets) ---------------------------
 
     def __len__(self) -> int:
-        """Key count from ``<keys>/``. Raises on a never-written view (a KeyError)."""
+        """Key count from ``__keys__``. Raises on a never-written view (a KeyError)."""
         length = self._keys_view()._len()
         if length == 0:
             self.container.require_exists()
         return length
 
     def __contains__(self, obj: str | int) -> bool:
-        """Check if key exists. A key the view cannot hold is not in it."""
-        return is_view_key(obj) and self._data_container().exists_child(
-            obj, strict=True, owner=self.container.site
+        """Check if key exists. A key the view cannot hold, or an Item name, is not in it."""
+        return (
+            is_view_key(obj)
+            and obj not in _ITEMS
+            and self.container.exists_child(obj, strict=True, owner=self.container.site)
         )
 
     def __iter__(self) -> Generator[str | int, None, None]:
         yield from self._iter_ordered_keys()
 
     def key_at(self, idx: int) -> str | int:
-        """Get key at index — single O(1) read from <keys> FlatListView."""
+        """Get key at index — single O(1) read from the ``__keys__`` FlatListView."""
         return self._keys_view()[idx]
 
     def keys(
@@ -200,7 +189,7 @@ class IndexedDictViewBase(
 
         ``after`` is a key the view holds, KeyError otherwise, as on the log
         and fractional views. Cost: the key list has no reverse index, so
-        finding ``after`` scans ``<keys>/`` up to it, O(n); with no
+        finding ``after`` scans ``__keys__`` up to it, O(n); with no
         cursor a page reads O(limit) rows.
         """
         if after is None and limit is None:
@@ -242,18 +231,20 @@ class IndexedDictViewBase(
     # -- Bookkeeping ---------------------------------------------------------
 
     def _on_child_created(self, address: str | int) -> None:
-        """Record every new child's key in ``<keys>/``, in creation order."""
+        """Record every new child's key in ``__keys__``, in creation order."""
         self._keys_view().append(address)
 
     def _rebuild_bookkeeping(self) -> None:
-        """Rebuild ``<keys>/`` from the children in ``<data>/``.
+        """Rebuild ``__keys__`` from the Entries under the site (the Item skipped).
 
         Keeps the recorded order for keys that still hold data, drops stale
         and repeated entries, then appends keys the index never recorded in
         storage scan order.
         """
         self._ensure_internal_layout()
-        data_keys = list(self._data_container().iter_child_keys(validate=False))
+        data_keys = [
+            key for key in self.container.iter_child_keys(validate=False) if key not in _ITEMS
+        ]
         present = set(data_keys)
         kv = self._keys_view()
         keys: list[str | int] = []
@@ -268,7 +259,7 @@ class IndexedDictViewBase(
     # -- Mutations (same for both facets) -----------------------------------
 
     def __setitem__(self, address: str | int, value: object) -> None:
-        """Set value under ``<data>/``. A new key is recorded via ``_on_child_created``."""
+        """Set the Entry at ``site/<address>``. A new key is recorded via ``_on_child_created``."""
         self._set_child_value(address, value)
 
     def set_child_container_as(
@@ -279,7 +270,7 @@ class IndexedDictViewBase(
     ) -> None:
         """Peer of ``__setitem__`` with an explicit child view class.
 
-        Same shape as ``__setitem__`` -- write into ``<data>/<address>``
+        Same shape as ``__setitem__`` -- write the Entry at ``site/<address>``
         and record the key -- but takes ``view_class`` explicitly instead of
         dispatching by Python value type. Used by Refs that carry
         ``view_type=view_class`` in their slot payload.
@@ -293,14 +284,13 @@ class IndexedDictViewBase(
 
     def __delitem__(self, address: str | int) -> None:
         # No ensure_created here: deletes must not materialize the view as
-        # a side effect. If the underlying <data>/ container doesn't
-        # exist yet, exists_child returns False against raw storage and we
-        # raise KeyNotFoundError -- a KeyError, matching Python dict
-        # semantics.
-        dc = self._data_container()
-        if not is_view_key(address) or not dc.exists_child(address):
+        # a side effect. If the view doesn't exist yet, exists_child returns
+        # False against raw storage and we raise KeyNotFoundError -- a
+        # KeyError, matching Python dict semantics. An Item name is no key.
+        container = self.container
+        if not is_view_key(address) or address in _ITEMS or not container.exists_child(address):
             raise KeyNotFoundError(address)
-        dc.delete_child(address)
+        container.delete_child(address)
         # Rebuild key index
         kv = self._keys_view()
         remaining = [k for k in kv if k != address]
@@ -310,7 +300,12 @@ class IndexedDictViewBase(
         if not self.container.exists():
             return  # clear of nothing is not a write: the view stays absent
         self.ensure_created()
-        self._data_container().clear_children(validate=False)
+        # One raw scan of the site deletes every Entry, bypass writes
+        # included; the Item is skipped by name (one lookup per child).
+        container = self.container
+        for key in container.iter_child_keys(validate=False):
+            if key not in _ITEMS:
+                container.delete_child(key)
         self._keys_view().clear()
 
     def update(self, other: object = (), /, **kwargs: object) -> None:
@@ -333,29 +328,27 @@ class IndexedDictViewBase(
     # -- Internal read helpers ---------------------------------------------
 
     def _read_child_from_data(self, address: str | int) -> tuple[object, bool]:
-        """Read node info from <data> container.
+        """Read node info of the Entry at ``site/<address>``.
 
         Returns:
             (node_info, is_container) — the raw node info and whether it's a container
         """
-        if not is_view_key(address):
+        if not is_view_key(address) or address in _ITEMS:
             raise KeyNotFoundError(address)
-        dc = self._data_container()
-        child_site = (*dc.site, address)
+        child_site = (*self.container.site, address)
         from virtuals.container import node_ops
 
-        node_info = node_ops.get_node_info(child_site, dc.ctx)
+        node_info = node_ops.get_node_info(child_site, self.container.ctx)
         if not node_info.exists or node_info.node_type == NodeType.NOT_FOUND:
             raise KeyNotFoundError(address)
         return node_info, node_info.node_type == NodeType.CONTAINER
 
     def _extract_data_child(self, address: str | int, node_info: object) -> object:
-        """Extract a container child from <data> using the registry."""
+        """Extract a container Entry using the registry."""
         from virtuals.collections import Convertible
 
-        dc = self._data_container()
-        child_site = (*dc.site, address)
-        child_container = Container(ctx=dc.ctx, site=child_site)
+        child_site = (*self.container.site, address)
+        child_container = Container(ctx=self.container.ctx, site=child_site)
         if node_info.structure is None:  # type: ignore[union-attr]
             raise ValueError(f"Child container '{address}' has no structure ID")
         view_class = self.registry.get_view_for_structure(node_info.structure)  # type: ignore[union-attr]
@@ -365,10 +358,9 @@ class IndexedDictViewBase(
         return child_view.extract()
 
     def _view_data_child(self, address: str | int, node_info: object) -> object:
-        """Return the lazy View of a container child from <data> (no extraction)."""
-        dc = self._data_container()
-        child_site = (*dc.site, address)
-        child_container = Container(ctx=dc.ctx, site=child_site)
+        """Return the lazy View of a container Entry (no extraction)."""
+        child_site = (*self.container.site, address)
+        child_container = Container(ctx=self.container.ctx, site=child_site)
         if node_info.structure is None:  # type: ignore[union-attr]
             raise ValueError(f"Child container '{address}' has no structure ID")
         view_class = self.registry.get_view_for_structure(node_info.structure)  # type: ignore[union-attr]
@@ -376,9 +368,9 @@ class IndexedDictViewBase(
 
     # -- Ordered key iteration --------------------------------------------
     #
-    # `<data>/`'s natural iter_children order is codec-sorted on the data
+    # The site's natural iter_children order is codec-sorted on the data
     # keys, which does not match this view's insertion-order contract
-    # (surfaced via `keys()` / `__iter__` / `key_at`). Iterating `<keys>/`
+    # (surfaced via `keys()` / `__iter__` / `key_at`). Iterating `__keys__`
     # yields the actual keys in insertion order, matching the DictView shape
     # of "one pass over storage" while preserving the invariant that
     # `values()` / `items()` line up with `keys()`.
@@ -388,11 +380,18 @@ class IndexedDictViewBase(
         *,
         reverse: bool = False,
     ) -> Generator[str | int, None, None]:
-        """Yield actual keys from `<keys>/` in insertion order (or reversed)."""
+        """Yield actual keys from `__keys__` in insertion order (or reversed).
+
+        The key list's own ``__len__`` Item sorts after its int rows and is
+        skipped by name.
+        """
         kc = self._keys_view().container
-        for _idx, node_info in kc.iter_children(
+        list_items = FlatListView.ITEMS
+        for idx, node_info in kc.iter_children(
             validate=False, reverse=reverse, strict=True, owner=self.container.site
         ):
+            if idx in list_items:
+                continue
             yield cast("str | int", node_info.primitive_value)
 
 
@@ -422,16 +421,16 @@ class EagerIndexedDictView(IndexedDictViewBase):
     def values(self) -> ValuesView[object]:
         """Get all values as a collection view.
 
-        Uses efficient single-pass iteration over ``<keys>/`` for order,
-        with per-key ``<data>/`` reads for values.
+        Uses efficient single-pass iteration over ``__keys__`` for order,
+        with per-key Entry reads for values.
         """
         return _EagerIndexedValuesView(self)
 
     def items(self) -> ItemsView[str | int, object]:
         """Get all items as a set-like view.
 
-        Uses efficient single-pass iteration over ``<keys>/`` for order,
-        with per-key ``<data>/`` reads for values.
+        Uses efficient single-pass iteration over ``__keys__`` for order,
+        with per-key Entry reads for values.
         """
         return _EagerIndexedItemsView(self)
 

@@ -240,10 +240,6 @@ class DictViewBase(
         self.ensure_created()
         self._populate_child_container(address, value, view_class=view_class)
 
-    def _rebuild_bookkeeping(self) -> None:
-        """Drop the stored counter older versions kept; length is live now."""
-        self.container.delete_metadata("__len__")
-
 
 # =============================================================================
 # EAGER FACET — reads return extracted Python values
