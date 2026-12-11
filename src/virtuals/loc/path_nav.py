@@ -141,10 +141,13 @@ def last_segment(path: Path) -> PathSegment:
 # =============================================================================
 
 
-def _is_address_static(view_type: type, address: object) -> bool:
-    """Check if a parent view type translates ``address`` to itself (identity Translation)."""
-    checker = getattr(view_type, "is_address_static", None)
-    return checker(address) if checker is not None else False
+_Container: type | None = None
+"""``virtuals.container.Container``, filled on first navigation.
+
+``virtuals.container`` imports this package at module top, so a top-level
+import here would be circular; a function-local import would run on every
+call of a hot path.
+"""
 
 
 def open_child_view(
@@ -194,9 +197,14 @@ def navigate_view(
     A step whose PARENT translates the address to itself (the parent
     class's ``is_address_static`` returns True: the dict family, the
     indexed dicts, a list's non-negative index) skips ``open_child`` and
-    builds the child's site directly as ``(*parent_site, address)``. Any
-    other step (a negative index, a set member, a kh57 key) goes through
-    the parent's ``open_child``, which applies its Translation.
+    builds the child's site directly as ``(*parent_site, address)``, with
+    no reads: a list's non-negative index is not range-checked here (a
+    write through the view still is). Any other step (a negative index, a
+    set member, a kh57 key) goes through the parent's ``open_child``,
+    which applies its Translation, or raises ``TypeError`` when the
+    parent holds primitives only. A view overriding ``normalize_address``
+    must keep ``is_address_static`` truthful (True only when the stored
+    segment equals the address).
 
     Args:
         start_view: Starting view
@@ -213,17 +221,23 @@ def navigate_view(
     if not path:
         return start_view
 
-    from virtuals.container import Container
+    global _Container
+    container_cls = _Container
+    if container_cls is None:
+        from virtuals.container import Container
+
+        container_cls = _Container = Container
 
     ctx = start_view.container.ctx
     registry = start_view.registry
     current_view = start_view
     for address, view_type in path:
-        if _is_address_static(type(current_view), address):
+        static = getattr(type(current_view), "is_address_static", None)
+        if static is not None and static(address):
             # Fast path: the parent's Translation is the identity, so the
             # child sits at (*site, address). Still one View per level (pure
             # allocation) so the parent chain holds.
-            container = Container(ctx=ctx, site=(*current_view.container.site, address))
+            container = container_cls(ctx=ctx, site=(*current_view.container.site, address))
             current_view = view_type(container, registry, parent=current_view)  # type: ignore[call-arg]
         else:
             current_view = open_child_view(current_view, address, view_type)

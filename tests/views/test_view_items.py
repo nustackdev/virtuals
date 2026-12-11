@@ -27,9 +27,11 @@ from virtuals._views import (
     EagerKh57View,
     EagerListView,
     EagerLogIndexedDictView,
+    FlatDictView,
     FlatListView,
     FrozenSetView,
     LazyIndexedDictView,
+    LightDictView,
     RingView,
     SetView,
     TupleView,
@@ -400,3 +402,42 @@ def test_navigate_view_matches_open_child_on_every_step(root_view):
     )
     assert view.container.site == opened.container.site
     assert view.extract() == {"x": 1}
+
+
+NESTABLE = [
+    (EagerDictView, ["a", 1, True]),
+    (EagerListView, [0, 1, -1]),
+    (TupleView, [0, 1, -1]),
+    (EagerKh57View, [0, 7]),
+    (EagerIndexedDictView, ["a", 1]),
+    (EagerLogIndexedDictView, ["a", 1]),
+    (EagerFractionalIndexedDictView, ["a", 1]),
+]
+
+
+def _fill(view_cls):
+    if view_cls in (EagerListView, TupleView):
+        return ["x", "y"]
+    if view_cls is EagerKh57View:
+        return {0: "x", 7: "y"}
+    return {"a": 1, 1: 2}
+
+
+@pytest.mark.parametrize(
+    ("view_cls", "addresses"), NESTABLE, ids=lambda p: getattr(p, "__name__", "")
+)
+def test_navigate_view_fast_path_equals_child_site(root_view, view_cls, addresses):
+    """For every nestable view, navigation lands where the parent's Translation says."""
+    root_view["p"] = _fill(view_cls)
+    parent = root_view.open_child("p", view_cls)
+    for address in addresses:
+        nav = navigate_view(root_view, (("p", view_cls), (address, EagerDictView)))
+        assert nav.container.site == parent.child_site(address), (view_cls, address)
+
+
+@pytest.mark.parametrize(
+    "leaf_cls", [FlatDictView, LightDictView, FlatListView, ByteArrayView], ids=lambda c: c.__name__
+)
+def test_navigate_through_a_leaf_view_raises(root_view, leaf_cls):
+    with pytest.raises(TypeError):
+        navigate_view(root_view, (("z", leaf_cls), (0, EagerDictView)))

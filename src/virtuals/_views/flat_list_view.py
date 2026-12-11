@@ -79,11 +79,6 @@ class FlatListView(
     )
     CONTAINER_CLS: ClassVar[type] = list
 
-    @classmethod
-    def is_address_static(cls, address: object) -> bool:
-        """Positive int indices are passthrough."""
-        return isinstance(address, int) and address >= 0
-
     def normalize_address(self, address: int) -> int:
         """Normalize index, handling negative indices. No existence check.
 

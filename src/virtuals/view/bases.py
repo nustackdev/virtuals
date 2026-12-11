@@ -253,7 +253,11 @@ class AddressMappingBase(Generic[A]):
     container: Container
 
     def normalize_address(self, address: A) -> site_.SiteSegment:
-        """Normalize view address to a storage key."""
+        """Normalize view address to a storage key.
+
+        Overriding this means revisiting ``is_address_static``: navigation
+        trusts it to build child sites without calling this method.
+        """
         raise NotImplementedError
 
 

@@ -68,11 +68,6 @@ class ByteArrayView(
         """Fires when the length changes (the ``__len__`` Item)."""
         return item_change(self.container, self.LEN_ITEM)
 
-    @classmethod
-    def is_address_static(cls, address: object) -> bool:
-        """Positive int indices are passthrough; negative need len() lookup."""
-        return isinstance(address, int) and address >= 0
-
     def normalize_address(self, address: int) -> int:
         """Normalize index, handling negative indices.
 
