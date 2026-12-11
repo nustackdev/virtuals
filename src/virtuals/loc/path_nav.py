@@ -142,7 +142,7 @@ def last_segment(path: Path) -> PathSegment:
 
 
 def _is_address_static(view_type: type, address: object) -> bool:
-    """Check if a view type considers an address static (no normalization needed)."""
+    """Check if a parent view type translates ``address`` to itself (identity Translation)."""
     checker = getattr(view_type, "is_address_static", None)
     return checker(address) if checker is not None else False
 
@@ -191,9 +191,12 @@ def navigate_view(
     its full parent chain (a later write through it creates missing
     ancestors through their parents).
 
-    When segments have static addresses (``is_address_static`` returns
-    True), skips ``open_child`` and its address normalization, building
-    each level's site directly.
+    A step whose PARENT translates the address to itself (the parent
+    class's ``is_address_static`` returns True: the dict family, the
+    indexed dicts, a list's non-negative index) skips ``open_child`` and
+    builds the child's site directly as ``(*parent_site, address)``. Any
+    other step (a negative index, a set member, a kh57 key) goes through
+    the parent's ``open_child``, which applies its Translation.
 
     Args:
         start_view: Starting view
@@ -210,28 +213,20 @@ def navigate_view(
     if not path:
         return start_view
 
-    # Find longest static prefix — segments that can skip normalize_address
-    static_end = 0
-    for address, view_type in path:
-        if not _is_address_static(view_type, address):
-            break
-        static_end += 1
+    from virtuals.container import Container
 
-    # Fast-path the static prefix: build sites directly, no normalization.
-    # Still one View per level (pure allocation) so the parent chain holds.
+    ctx = start_view.container.ctx
+    registry = start_view.registry
     current_view = start_view
-    if static_end > 0:
-        from virtuals.container import Container
-
-        ctx = start_view.container.ctx
-        registry = start_view.registry
-        for address, view_type in path[:static_end]:
+    for address, view_type in path:
+        if _is_address_static(type(current_view), address):
+            # Fast path: the parent's Translation is the identity, so the
+            # child sits at (*site, address). Still one View per level (pure
+            # allocation) so the parent chain holds.
             container = Container(ctx=ctx, site=(*current_view.container.site, address))
             current_view = view_type(container, registry, parent=current_view)  # type: ignore[call-arg]
-
-    # Slow-path the remaining dynamic segments
-    for address, expected_type in path[static_end:]:
-        current_view = open_child_view(current_view, address, expected_type)
+        else:
+            current_view = open_child_view(current_view, address, view_type)
 
     return current_view
 
@@ -247,7 +242,7 @@ def navigate_and_ensure(
     Sibling of ``navigate_view`` for the write path. Every missing level
     is created by its parent view (``ensure_child``): stamped with the
     DECLARED view type's structure, its ``_ensure_internal_layout`` hook
-    run (e.g. building ``<keys>/`` + ``<data>/`` sub-containers on
+    run (e.g. building the ``__keys__`` + ``__log__`` Items on
     log/indexed dict views), and recorded by the parent's
     ``_on_child_created`` (a ``DictView`` bumps its length, an indexed
     dict records the key).
